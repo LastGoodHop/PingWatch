@@ -30,6 +30,41 @@ This is a script you're downloading from the internet, so be careful with it lik
 
 **Nothing happened, or a window flashed and closed?** Windows probably blocked the files because they were downloaded. If you trust them, right-click `PingWatch.ps1`, open Properties, check Unblock at the bottom, and click OK. Then do the same for `PingWatch.cmd`. If you don't see an Unblock box, that file isn't blocked. `ReadMe.txt` has a few more things to try.
 
+## What you'll see the first time
+
+Setup only takes a minute. Here's what it looked like on one of my PCs. I was connected to a VPN, so yours will probably say Modem and ISP where mine says VPN.
+
+<details>
+<summary><b>Show the setup screenshots</b></summary>
+
+**1. PingWatch offers to set itself up.** Click Yes.
+
+![The welcome message, offering to find your router, modem and internet provider](images/first-run-1-welcome.png)
+
+**2. If you have network drives, it asks about those too.** Click Yes to watch the computers they're on, or No to skip them.
+
+![A question asking whether to watch computers that this PC has network drives on](images/first-run-2-network-drives.png)
+
+**3. It shows you what it found.** Look over the list and click Yes to use it.
+
+![The list of targets PingWatch found, with notes](images/first-run-3-path-found.png)
+
+**4. It offers to add some well-known websites.** This part is optional.
+
+![A question offering to add well-known websites to the list](images/first-run-4-presets.png)
+
+**5. You're ready.** Click the big gray bar to start watching.
+
+![The main window with the list filled in, stopped and ready to start](images/first-run-5-ready.png)
+
+**6. Green means it's answering.** Facebook is blocked on my network, so PingWatch said it was down and I unchecked it. You can do the same with anything you don't want to watch.
+
+![PingWatch running with 16 targets up and the live graph](images/first-run-6-watching.png)
+
+*Some of the names and addresses in these screenshots were swapped for examples.*
+
+</details>
+
 ## What it does
 
 - Watches up to 20 things at once by ping, port or DNS lookup
