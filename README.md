@@ -17,18 +17,19 @@ This is a script you're downloading from the internet, so be careful with it lik
 - Get it from the Releases page here, not from a copy someone else posted.
 - It's plain text. Open `PingWatch.ps1` in Notepad and look it over first if you want to.
 - It isn't digitally signed, so Windows or your browser might warn you about it.
-- Please don't turn off your antivirus or SmartScreen to get it running. If your antivirus says it found something, stop and [let me know](../../issues).
+- Please don't turn off your antivirus, SmartScreen or Smart App Control to get it running. If your antivirus says it found something, stop and [let me know](../../issues).
 - If it's a work or school PC, ask whoever takes care of it first.
 
 ## Getting started
 
 1. Download `PingWatch.zip` from the [latest release](../../releases/latest).
-2. Right-click it, pick Extract All, and put the folder on your Desktop or in Documents. Don't run it from inside the zip, and don't put it in Program Files.
-3. Double-click `PingWatch.cmd`. The PingWatch.cmd is an easy way to run a PowerShell .ps1 file.
-4. It'll offer to find your router, modem, provider, and DNS server for you. Click Yes, look over the list, and click Yes again.
-5. Click the big bar in the middle to start watching.
+2. Before you extract it, and only if you trust it, right-click the zip and open Properties. Check Unblock at the bottom and click OK. If there's no Unblock box, skip this step.
+3. Right-click the zip, pick Extract All, and put the folder on your Desktop or in Documents. Don't run it from inside the zip, and don't put it in Program Files.
+4. Double-click `PingWatch.cmd`. The PingWatch.cmd is an easy way to run a PowerShell .ps1 file.
+5. It'll offer to find your router, modem, provider, and DNS server for you. Click Yes, look over the list, and click Yes again.
+6. Click the big bar in the middle to start watching.
 
-**Nothing happened, or a window flashed and closed?** Windows probably blocked the files because they were downloaded. If you trust them, right-click `PingWatch.ps1`, open Properties, check Unblock at the bottom, and click OK. Then do the same for `PingWatch.cmd`. If you don't see an Unblock box, that file isn't blocked. `ReadMe.txt` has a few more things to try.
+**Smart App Control blocked it, nothing happened, or a window flashed and closed?** Windows probably blocked the files because they were downloaded. Delete the folder you extracted, then go back to step 2 and unblock the zip before you extract it again. That's what got it running on my Windows 11 laptop with Smart App Control on. If you've already been using PingWatch, don't delete the folder, because your settings and history are in it. Unblock `PingWatch.ps1` and `PingWatch.cmd` the same way instead. `ReadMe.txt` has a few more things to try.
 
 ## What you'll see the first time
 
@@ -64,6 +65,35 @@ Setup only takes a minute. Here's what it looked like on one of my PCs. I was co
 *Some of the names and addresses in these screenshots were swapped for examples.*
 
 </details>
+
+### If you use Tailscale
+
+If Tailscale is running on your PC, setup has a couple of extra steps. These are from my Windows 11 laptop. If you don't use Tailscale, you won't see any of this.
+
+<details>
+<summary><b>Show the Tailscale screenshots</b></summary>
+
+**1. PingWatch notices Tailscale and asks about your devices.** Click Yes to pick some, or No to skip it.
+
+![A question asking whether to add Tailscale devices to watch](images/tailscale-1-found.png)
+
+**2. Check the ones you want to watch and click Add.** A lot of Windows PCs don't answer pings. If one says DOWN when you know it's on, the note at the bottom tells you what to try.
+
+![A list of Tailscale devices with one checked](images/tailscale-2-pick-devices.png)
+
+**3. They show up in the list with -TS on the end of the name.** Click Yes to use the list.
+
+![The list of targets PingWatch found, with a Tailscale device at the end](images/tailscale-3-path-found.png)
+
+**4. Now they're watched along with everything else.** If only a Tailscale device goes down, the bar turns orange and names it. It won't tell you your own network or internet is down.
+
+![PingWatch running with 20 targets up, including a Tailscale device](images/tailscale-4-watching.png)
+
+*The device names and some of the addresses in these screenshots were swapped for examples.*
+
+</details>
+
+You can add more later with Add Presets > Tailscale Devices.
 
 ## What it does
 
