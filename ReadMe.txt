@@ -361,9 +361,8 @@ see today's and this month's totals. Summary shows the total for its period, and
 ISP and monthly reports include it.
 - Only this PC's traffic is counted, not other devices on the network, and only
   while PingWatch is open.
-- It uses Windows' IPv4 interface statistics, the same counters as the speed
-  readout. Microsoft's documentation doesn't say whether IPv6 traffic is included;
-  on a network with IPv6 turned off it makes no difference.
+- It uses Windows' 64-bit IP interface statistics (GetIPStatistics), the same
+  counters as the speed readout, covering both IPv4 and IPv6 traffic.
 - 1 KB = 1,000 bytes, 1 MB = 1,000 KB, 1 GB = 1,000 MB.
 - Daily totals are kept for about 400 days in history\PingWatch-data.json.
 

@@ -3211,7 +3211,7 @@ function Add-TrafficSample([DateTime]$Now) {
     $rx = 0.0; $tx = 0.0
     try {
         foreach ($nic in $script:TrafficNics) {
-            $st = $nic.GetIPv4Statistics()
+            $st = $nic.GetIPStatistics()
             $rx += [double]$st.BytesReceived
             $tx += [double]$st.BytesSent
         }
