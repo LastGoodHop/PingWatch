@@ -4063,8 +4063,8 @@ $script:RecentUps = New-Object System.Collections.ArrayList   # targets back up 
 
 function Remove-EventRecords($Keys) {
     if ($Keys.Count -eq 0 -or -not (Test-Path -LiteralPath $EventsPath)) { return }
-    $want = New-Object System.Collections.Generic.List[string]
-    foreach ($k in $Keys) { $want.Add($k) }
+    $want = New-Object System.Collections.ArrayList
+    foreach ($k in $Keys) { [void]$want.Add($k) }
     $lines = [System.IO.File]::ReadAllLines($EventsPath)
     $keep = New-Object System.Collections.Generic.List[string]
     $dropping = $false
@@ -4074,7 +4074,14 @@ function Remove-EventRecords($Keys) {
         if ($ln -match '^\d{4}-\d{2}-\d{2} ') {           # a record starts with its date
             $dropping = $false
             for ($j = 0; $j -lt $want.Count; $j++) {
-                if ($ln.StartsWith($want[$j])) { $want.RemoveAt($j); $dropping = $true; $removed++; break }
+                $w = $want[$j]
+                $hit = $false
+                if ($w -is [hashtable]) {
+                    $hit = $ln.StartsWith($w.Prefix) -and (-not $w.Contains -or $ln.IndexOf($w.Contains, [System.StringComparison]::Ordinal) -ge 0)
+                } else {
+                    $hit = $ln.StartsWith([string]$w)
+                }
+                if ($hit) { $want.RemoveAt($j); $dropping = $true; $removed++; break }
             }
         }
         if (-not $dropping) { $keep.Add($ln) }
@@ -4087,11 +4094,12 @@ function Clear-SwitchBlip([DateTime]$Now) {
     $startedAfter = $Now.AddSeconds(-60)
     $res = @{ Names = (New-Object System.Collections.ArrayList); NetSec = -1.0; NetDetail = ''; Earliest = [DateTime]::MaxValue }
     $keys = New-Object System.Collections.ArrayList
-    foreach ($u in @($script:RecentUps)) {
-        [void]$script:RecentUps.Remove($u)
+    for ($idx = $script:RecentUps.Count - 1; $idx -ge 0; $idx--) {
+        $u = $script:RecentUps[$idx]
+        $script:RecentUps.RemoveAt($idx)
         if ($u.End -lt $endedAfter -or $u.Start -lt $startedAfter) { continue }
         $r = $u.Row
-        $day = Get-DayStats $r $Now
+        $day = Get-DayStats $r $u.Start
         $r.Outages = [Math]::Max(0, $r.Outages - 1)
         $day.Outages = [Math]::Max(0, [int]$day.Outages - 1)
         $day.DownSec = [Math]::Max(0.0, [double]$day.DownSec - $u.Sec)
@@ -4100,7 +4108,7 @@ function Clear-SwitchBlip([DateTime]$Now) {
         if ($day.LongestDown -eq $u.Sec) { $day.LongestDown = $u.DayLongest }
         $c = [int]$script:DownCounts[$r.Display] - 1
         if ($c -gt 0) { $script:DownCounts[$r.Display] = $c } else { $script:DownCounts.Remove($r.Display) }
-        [void]$keys.Add($u.Start.ToString('yyyy-MM-dd HH:mm:ss') + ',DOWN,')
+        [void]$keys.Add(@{ Prefix = ($u.Start.ToString('yyyy-MM-dd HH:mm:ss') + ',DOWN,'); Contains = ('({0})' -f $r.Target) })
         if (-not $res.Names.Contains($r.Display)) { [void]$res.Names.Add($r.Display) }
         if ($u.Start -lt $res.Earliest) { $res.Earliest = $u.Start }
     }
@@ -4616,6 +4624,9 @@ function Test-NetworkChange([DateTime]$Now) {
         # the checks lost while Windows moved its traffic over are the switch, not the line
         if ($script:CurNicKey -and $nicKey -ne $script:CurNicKey) {
             $leftAt = $script:CurGatewaySeenAt
+            $maxBack = $Now.AddSeconds(-60)
+            if ($leftAt -lt $maxBack) { $leftAt = $maxBack }
+            $script:TrafficNicsAt = [DateTime]::MinValue
             if (Test-AdapterToggled $Now) {
                 Write-Log ("Connection changed - this PC now reaches router {0} through {1} (was {2}). A network adapter was disabled in Windows, so checks lost around this still count." -f $script:CurGateway, $nicText, $script:CurNicNames) -ToFile
             } else {
@@ -4632,9 +4643,12 @@ function Test-NetworkChange([DateTime]$Now) {
     }
     if ($homeHere) { $gw = $script:WatchGateway } else { $gw = $list[0] }
     $leftAt = $script:CurGatewaySeenAt               # last moment the PC was seen on the old network
+    $maxBack = $Now.AddSeconds(-60)
+    if ($leftAt -lt $maxBack) { $leftAt = $maxBack }
     $old = $script:CurGateway
     $script:CurGateway = $gw
     $script:CurGatewaySeenAt = $Now
+    $script:TrafficNicsAt = [DateTime]::MinValue
     $via = Get-GatewayVia $entries $gw
     $script:CurNicKey = $via.Key; $script:CurNicNames = $via.Text
     $forgiven = Clear-SwitchDowns $leftAt $Now
@@ -4674,29 +4688,31 @@ function Clear-SwitchDowns([DateTime]$LeftAt, [DateTime]$Now, [switch]$Late) {
             if ($r.HistTime[$i] -lt $from) { break }
             if ($null -eq $r.History[$i]) {
                 $r.History[$i] = [double]::NaN; $lostNow++      # a gap, not a loss
-                if ($r.LoadTimes.Remove($r.HistTime[$i].Ticks)) { $lostBusy++ }
+                $wasBusy = $r.LoadTimes.Remove($r.HistTime[$i].Ticks)
+                if ($wasBusy) { $lostBusy++ }
+                $day = Get-DayStats $r $r.HistTime[$i]
+                $day.Lost = [Math]::Max(0, [int]$day.Lost - 1); $day.Checks = [Math]::Max(0, [int]$day.Checks - 1)
+                if ($wasBusy) { $day.LostLoad = [Math]::Max(0, [int]$day.LostLoad - 1); $day.ChecksLoad = [Math]::Max(0, [int]$day.ChecksLoad - 1) }
                 Write-HistoryGap $r $r.HistTime[$i]             # and in the saved checks too
             }
         }
         if ($lostNow -gt 0) {
-            $day = Get-DayStats $r $Now
             $r.Lost = [Math]::Max(0, $r.Lost - $lostNow); $r.Checks = [Math]::Max(0, $r.Checks - $lostNow)
-            $day.Lost = [Math]::Max(0, [int]$day.Lost - $lostNow); $day.Checks = [Math]::Max(0, [int]$day.Checks - $lostNow)
             if ($lostBusy -gt 0) {
                 $r.LostLoad = [Math]::Max(0, $r.LostLoad - $lostBusy); $r.ChecksLoad = [Math]::Max(0, $r.ChecksLoad - $lostBusy)
-                $day.LostLoad = [Math]::Max(0, [int]$day.LostLoad - $lostBusy); $day.ChecksLoad = [Math]::Max(0, [int]$day.ChecksLoad - $lostBusy)
             }
             Update-RowLoss $r      # refresh the Lost column
         }
         if ($r.State -eq 'Down' -and $r.DownSince -ge $from) {
-            $day = Get-DayStats $r $Now
+            $day = Get-DayStats $r $r.DownSince
             $r.Outages = [Math]::Max(0, $r.Outages - 1)
             $day.Outages = [Math]::Max(0, [int]$day.Outages - 1)
             $day.DownSec = [Math]::Max(0.0, [double]$day.DownSec - ($Now - $r.DownSince).TotalSeconds)
+            $r.DownTotal = [Math]::Max(0.0, [double]$r.DownTotal)
             $c = [int]$script:DownCounts[$r.Display] - 1
             if ($c -gt 0) { $script:DownCounts[$r.Display] = $c } else { $script:DownCounts.Remove($r.Display) }
             Stop-Trace $r
-            $r.State = 'Up'; $r.ConsecFail = 0; $r.IsSlow = $false; $r.SlowCount = 0
+            $r.State = 'Unknown'; $r.ConsecFail = 0; $r.IsSlow = $false; $r.SlowCount = 0
             Set-RowStatus $r 'Checking...' 'Idle' ''
             [void]$names.Add($r.Display)
         } elseif ($r.State -ne 'Down' -and $r.ConsecFail -gt 0 -and $r.FirstFailAt -ge $from) {
@@ -4707,7 +4723,7 @@ function Clear-SwitchDowns([DateTime]$LeftAt, [DateTime]$Now, [switch]$Late) {
         }
     }
     if ($stillFailing) { return ,$names }
-    if ($script:NetOutStart -and $script:NetOutStart -ge $from) { $script:NetOutStart = $null }
+    if ($script:NetOutStart -and $script:NetOutStart -ge $from) { $script:NetOutStart = $null; $script:NetOutDetail = '' }
     if ($script:Incident -and $script:Incident.Start -ge $from) { $script:Incident = $null; $script:IncPendingKey = '' }
     if (-not (Test-AlarmActive)) { Stop-Chime; $script:NextAlarmAt = [DateTime]::MaxValue }
     return ,$names
