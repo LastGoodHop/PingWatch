@@ -22,7 +22,7 @@ WHAT YOU NEED
 -------------
 - Windows 10 or Windows 11 (Windows PowerShell 5.1 is built in). PowerShell 7 also
   works.
-- The two files below, kept together in one folder.
+- PingWatch.cmd and PingWatch.ps1, kept together in one folder.
 
 
 THE FILES THAT COME WITH IT
@@ -411,6 +411,8 @@ Everything PingWatch creates goes in the SAME FOLDER AS PingWatch.ps1:
     PingWatch-daily.json             Daily totals for the Summary (about a year).
                                      Saved every 5 minutes. A .bak copy of the
                                      previous save sits beside it.
+    PingWatch-wifi-yyyy-MM-dd.csv    Wi-Fi signal log per day (when using Wi-Fi),
+                                     deleted after "Keep History (days)".
     PingWatch-data.json              Data used by this PC, per day (about 400 days).
     PingWatch-events.csv             Outages, spikes and queue checks, used by
                                      the ISP report and the top-right outage
@@ -467,7 +469,7 @@ COMMAND-LINE OPTIONS
 --------------------
 PingWatch.cmd passes options through to the script, for example from a shortcut:
 
-  PingWatch.cmd -Target 192.168.1.1,example.com:443,dns -AutoStart -Minimized
+  PingWatch.cmd -Target "192.168.1.1,example.com:443,dns" -AutoStart -Minimized
 
   -Target a,b,c    Watch these instead of the saved list (up to 20). The saved list
                    is not overwritten.
