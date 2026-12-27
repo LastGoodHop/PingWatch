@@ -3410,7 +3410,8 @@ function Get-QueueVerdict([string]$Dir) {
         $lst = $r.LoadDown
         if ($Dir -eq 'up') { $lst = $r.LoadUp }
         if ($lst.Count -lt 3 -or $r.IdleRtts.Count -lt 5) { continue }
-        $deltas += @{ Row = $r; Delta = ((Get-MedianOf $lst) - (Get-MedianOf $r.IdleRtts)); Busy = (Get-MedianOf $lst); Idle = (Get-MedianOf $r.IdleRtts) }
+        $busyMed = Get-MedianOf $lst; $idleMed = Get-MedianOf $r.IdleRtts
+        $deltas += @{ Row = $r; Delta = ($busyMed - $idleMed); Busy = $busyMed; Idle = $idleMed }
     }
     $first = $pathRows[0]
     $firstD = $null
@@ -3427,10 +3428,17 @@ function Get-QueueVerdict([string]$Dir) {
     $netText = ''
     if ($null -ne $netD) { $netText = ', internet ' + (Format-Delta $netD) }
     if ($firstD.Delta -ge $QueueMs) {
-        $link = "this PC's local link (cable, switch or router)"
-        if ($script:WifiText) { $link = "this PC's Wi-Fi link" }
-        return @{ Ok = $true; Kind = 'local'; Detail = $detail
-                  Text = ('queue on {0}: {1} {2}{3}' -f $link, $first.Display, (Format-Delta $firstD.Delta), $netText) }
+        if ((Get-RowSide $first) -eq 'local') {
+            $link = "this PC's local link (cable, switch or router)"
+            $inetNic = Get-InternetAdapter
+            if ($script:WifiText -and ($null -eq $inetNic -or $inetNic.NetworkInterfaceType -eq [System.Net.NetworkInformation.NetworkInterfaceType]::Wireless80211)) {
+                $link = "this PC's Wi-Fi link"
+            }
+            return @{ Ok = $true; Kind = 'local'; Detail = $detail
+                      Text = ('queue on {0}: {1} {2}{3}' -f $link, $first.Display, (Format-Delta $firstD.Delta), $netText) }
+        }
+        return @{ Ok = $true; Kind = 'beyond'; Detail = $detail
+                  Text = ('queue on the path (no local router in list to separate Wi-Fi/LAN from ISP): {0} {1}{2}' -f $first.Display, (Format-Delta $firstD.Delta), $netText) }
     }
     if ($null -ne $netD -and $netD -ge $QueueMs) {
         return @{ Ok = $true; Kind = 'beyond'; Detail = $detail
@@ -3495,7 +3503,9 @@ function Step-LoadEpisode([DateTime]$Now) {
         if (($Now - $script:QueueLabelAt).TotalSeconds -ge 1) {
             $script:QueueLabelAt = $Now
             $v = Get-QueueVerdict $st.Dir
-            $head = 'Busy line now ({0} {1} Mb/s)' -f (Get-DirWord $st.Dir), (Format-Mbps ([Math]::Max($st.In, $st.Out)))
+            $dirRate = $st.In
+            if ($st.Dir -eq 'up') { $dirRate = $st.Out }
+            $head = 'Busy line now ({0} {1} Mb/s)' -f (Get-DirWord $st.Dir), (Format-Mbps $dirRate)
             if ($v) { Set-QueueLabel ('{0}: {1}' -f $head, $v.Text) $v.Kind ("{0}:`r`n  {1}`r`n  Quiet -> busy (median):`r`n{2}" -f $head, $v.Text, $v.Detail) }
             else { Set-QueueLabel $head '' '' }
         }
@@ -3979,10 +3989,12 @@ $script:VpnIfIndex = -1                          # the internet adapter last tim
 # true if the targets look set up for the other path: VPN rows with the VPN off, provider
 # rows with it on, or a DNS row fixed to a server that's no longer the one in use
 function Test-TargetsNeedRedetect([bool]$VpnOn, [string]$Dns) {
-    foreach ($r in $Rows) {
+    $visCount = [int]$numCount.Value
+    for ($i = 0; $i -lt $visCount; $i++) {
+        $r = $Rows[$i]
         if (-not ($r.Check.Checked -and $r.Target)) { continue }
         $name = [string]$r.NameBox.Text.Trim()
-        if (-not $VpnOn -and $name -match '^VPN (Hop|Gateway)$') { return $true }
+        if (-not $VpnOn -and $name -match '^VPN (Hop|Gateway( \d+)?)$') { return $true }
         if ($VpnOn -and $name -match '^(ISP|Upstream router)') { return $true }
         # a DNS row fixed to this PC's old DNS server (not a well-known one, which is meant to stay)
         if ($r.IsDns -and $r.DnsServer -and $Dns -and $r.DnsServer -ne $Dns -and
@@ -4021,10 +4033,13 @@ function Get-RecentMin($Row, [DateTime]$Now, [int]$Sec, [int]$Need) {
 }
 
 function Step-StaleHopCheck([DateTime]$Now) {
+    if (-not $chkPathOrder.Checked) { return }
     if ($Now -lt $script:StaleCheckAt) { return }
     $script:StaleCheckAt = $Now.AddSeconds(15)
     $n = [int]$numCount.Value
-    $need = [Math]::Max(5, [int](40 / [Math]::Max(1, $script:IntervalSec)))   # most of a minute's checks
+    $iv = [Math]::Max(1, $script:IntervalSec)
+    $winSec = [Math]::Max(60, $iv * 6)
+    $need = [Math]::Max(4, [int](($winSec * 2 / 3) / $iv))   # most of the window's checks
     $mins = @{}                                      # row number -> fastest reply, worked out once
     for ($i = 0; $i -lt $n; $i++) {
         $hop = $Rows[$i]
@@ -4032,7 +4047,7 @@ function Step-StaleHopCheck([DateTime]$Now) {
         if ($hop.NameBox.Text.Trim() -notmatch $HopNamePattern) { continue }
         $key = '{0}|{1}' -f $i, $hop.Target
         if ($script:StaleHops.ContainsKey($key) -or (Test-OffPath $hop)) { continue }
-        $hopMin = Get-RecentMin $hop $Now 60 $need
+        $hopMin = Get-RecentMin $hop $Now $winSec $need
         $mins[$i] = $hopMin
         if ($hopMin -lt 0) { continue }
         # the slowest internet target after it: the hop must be clearly slower than all of them
@@ -4041,7 +4056,7 @@ function Step-StaleHopCheck([DateTime]$Now) {
             $r = $Rows[$j]
             if ($r.State -eq 'Off' -or $r.State -eq 'Down' -or $r.IsDns -or $r.Port -gt 0) { continue }
             if ((Get-RowSide $r) -ne 'net') { continue }
-            if (-not $mins.ContainsKey($j)) { $mins[$j] = Get-RecentMin $r $Now 60 $need }
+            if (-not $mins.ContainsKey($j)) { $mins[$j] = Get-RecentMin $r $Now $winSec $need }
             $m = $mins[$j]
             if ($m -ge 0 -and $m -gt $bestMin) { $bestMin = $m; $best = $r }
         }
