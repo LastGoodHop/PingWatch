@@ -4472,6 +4472,9 @@ function Test-ClockAndSleep {
         $shift = [TimeSpan]::FromMilliseconds($skewMs)
         Move-StoredTimes $shift
         Write-Log ("Windows clock was corrected by {0}{1}; times in progress were adjusted" -f $(if ($skewMs -lt 0) { '-' } else { '+' }), (Format-Span ([Math]::Abs($skewMs) / 1000))) -ToFile
+    } elseif ($skewMs -lt -500) {
+        # small backward NTP step: drop cached traffic samples so the next interval isn't compressed and doesn't inflate LoadPeaks
+        $script:TrafficSamples.Clear()
     }
 
     # no tick for a long time: the PC was asleep or hibernating (or PingWatch was not responding)
@@ -4485,11 +4488,11 @@ function Move-StoredTimes([TimeSpan]$Shift) {
         try { return $T.Add($Shift) } catch { return $T }
     }
     foreach ($r in $Rows) {
-        foreach ($f in @('NextPingAt', 'CycleStart', 'FirstFailAt', 'DownSince', 'ActiveSince', 'LastOkAt', 'SlowSince')) {
+        foreach ($f in @('NextPingAt', 'CycleStart', 'FirstFailAt', 'DownSince', 'ActiveSince', 'LastOkAt', 'SlowSince', 'PathOkSince')) {
             $r[$f] = Move-One $r[$f]
         }
     }
-    foreach ($v in @('SessionStart', 'NextAlarmAt', 'NextDailySave', 'LastTick', 'IncPendingAt', 'AppOpened', 'ChimeStarted', 'ChimeUntil', 'GatewayCheckAt', 'CurGatewaySeenAt', 'HealthAt', 'ReportCheckAt', 'WifiAt', 'EventsTrimAt', 'DataSaveAt', 'MediaStopAt', 'SoundsWarmAt', 'VpnCheckAt', 'VpnSeenAt', 'PathSince', 'NicCheckAt', 'NicOnAt', 'StaleCheckAt')) {
+    foreach ($v in @('SessionStart', 'NextAlarmAt', 'NextDailySave', 'LastTick', 'IncPendingAt', 'AppOpened', 'ChimeStarted', 'ChimeUntil', 'GatewayCheckAt', 'CurGatewaySeenAt', 'HealthAt', 'ReportCheckAt', 'WifiAt', 'WifiLastAt', 'EventsTrimAt', 'DataSaveAt', 'MediaStopAt', 'SoundsWarmAt', 'VpnCheckAt', 'VpnSeenAt', 'PathSince', 'NicCheckAt', 'NicOnAt', 'StaleCheckAt', 'LastBusyAt')) {
         $cur = Get-Variable -Name $v -Scope Script -ValueOnly -ErrorAction SilentlyContinue
         if ($cur -is [DateTime]) { Set-Variable -Name $v -Scope Script -Value (Move-One $cur) }
     }
@@ -4499,9 +4502,41 @@ function Move-StoredTimes([TimeSpan]$Shift) {
         if ($script:Incident.NarrowAt) { $script:Incident.NarrowAt = Move-One $script:Incident.NarrowAt }
     }
     if ($script:SpikeGroup) { $script:SpikeGroup.Start = Move-One $script:SpikeGroup.Start }
+    if ($script:LoadEp) {
+        $script:LoadEp.Start  = Move-One $script:LoadEp.Start
+        $script:LoadEp.LastAt = Move-One $script:LoadEp.LastAt
+    }
+    if ($script:SwitchRecheck) {
+        $script:SwitchRecheck.At     = Move-One $script:SwitchRecheck.At
+        $script:SwitchRecheck.LeftAt = Move-One $script:SwitchRecheck.LeftAt
+    }
+    if ($script:DisabledNics) {
+        foreach ($dn in @($script:DisabledNics.Values)) {
+            if ($dn.Since -is [DateTime]) { $dn.Since = Move-One $dn.Since }
+        }
+    }
+    if ($script:WifiRecent) {
+        foreach ($ws in $script:WifiRecent) {
+            if ($ws.T -is [DateTime]) { $ws.T = Move-One $ws.T }
+        }
+    }
+    if ($script:RecentUps) {
+        foreach ($ru in $script:RecentUps) {
+            if ($ru.End -is [DateTime]) { $ru.End = Move-One $ru.End }
+        }
+    }
+    if ($script:LastIncident -and $script:LastIncident.End -is [DateTime]) {
+        $script:LastIncident.End = Move-One $script:LastIncident.End
+    }
+    if ($script:DnsRedirect -and $script:DnsRedirect.At -is [DateTime]) {
+        $script:DnsRedirect.At = Move-One $script:DnsRedirect.At
+    }
     $script:TrafficSamples.Clear()
     $script:HistFlushAt = [DateTime]::MinValue; $script:PlotDrawnAt = [DateTime]::MinValue
     $script:OutPanelAt = [DateTime]::MinValue; $script:TrafficLabelAt = [DateTime]::MinValue
+    $script:QueueLabelAt = [DateTime]::MinValue; $script:TrafficNicsAt = [DateTime]::MinValue
+    $script:DataTipAt = [DateTime]::MinValue; $script:SysDnsAt = [DateTime]::MinValue
+    $script:FirstNetAt = [DateTime]::MinValue; $script:LoadPeakSavedAt = [DateTime]::MinValue
 }
 
 # After sleep: whatever was open is closed at the moment PingWatch went quiet (the sleep is
