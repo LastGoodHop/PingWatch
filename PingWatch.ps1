@@ -4244,7 +4244,7 @@ function Get-AdapterDns($Nic) {
     try {
         $all = @($Nic.GetIPProperties().DnsAddresses)
         foreach ($a in $all) { if ($a.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) { return $a.ToString() } }
-        foreach ($a in $all) { if (-not $a.IsIPv6LinkLocal) { return $a.ToString() } }
+        foreach ($a in $all) { if (-not $a.IsIPv6LinkLocal -and -not $a.IsIPv6SiteLocal) { return $a.ToString() } }
     } catch { }
     return ''
 }
@@ -4262,7 +4262,7 @@ function Get-SystemDnsServer([switch]$Fresh) {
             $all = @($nic.GetIPProperties().DnsAddresses)
             $v4 = @($all | Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork })
             if ($v4.Count -gt 0) { $found = $v4[0].ToString(); break }
-            $v6 = @($all | Where-Object { -not $_.IsIPv6LinkLocal })
+            $v6 = @($all | Where-Object { -not $_.IsIPv6LinkLocal -and -not $_.IsIPv6SiteLocal })
             if ($v6.Count -gt 0) { $found = $v6[0].ToString(); break }
         }
     } catch { } }
