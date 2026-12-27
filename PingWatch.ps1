@@ -4853,6 +4853,7 @@ public sealed class PingWatchWifiInfo
 public static class PingWatchWifi
 {
     [DllImport("wlanapi.dll")] private static extern int WlanOpenHandle(uint clientVersion, IntPtr reserved, out uint negotiatedVersion, out IntPtr clientHandle);
+    [DllImport("wlanapi.dll")] private static extern int WlanCloseHandle(IntPtr clientHandle, IntPtr reserved);
     [DllImport("wlanapi.dll")] private static extern int WlanEnumInterfaces(IntPtr clientHandle, IntPtr reserved, out IntPtr interfaceList);
     [DllImport("wlanapi.dll")] private static extern int WlanQueryInterface(IntPtr clientHandle, ref Guid interfaceGuid, int opCode, IntPtr reserved, out int dataSize, out IntPtr data, IntPtr opcodeValueType);
     [DllImport("wlanapi.dll")] private static extern void WlanFreeMemory(IntPtr memory);
@@ -4884,20 +4885,26 @@ public static class PingWatchWifi
         catch (EntryPointNotFoundException) { unavailable = true; return null; }
 
         IntPtr list;
-        if (WlanEnumInterfaces(handle, IntPtr.Zero, out list) != 0 || list == IntPtr.Zero) return new PingWatchWifiInfo();
+        if (WlanEnumInterfaces(handle, IntPtr.Zero, out list) != 0 || list == IntPtr.Zero)
+        {
+            // WlanSvc may have restarted; drop the stale handle so the next poll reopens it
+            try { WlanCloseHandle(handle, IntPtr.Zero); } catch { }
+            handle = IntPtr.Zero;
+            return new PingWatchWifiInfo();
+        }
         try
         {
             int count = Marshal.ReadInt32(list, 0);
             for (int i = 0; i < count; i++)
             {
-                IntPtr item = new IntPtr(list.ToInt64() + 8 + (long)i * InterfaceInfoSize);
+                IntPtr item = IntPtr.Add(list, 8 + i * InterfaceInfoSize);
                 if (Marshal.ReadInt32(item, 16 + 512) != 1) continue;     // wlan_interface_state_connected
                 byte[] g = new byte[16];
                 Marshal.Copy(item, g, 0, 16);
                 Guid guid = new Guid(g);
                 PingWatchWifiInfo info = new PingWatchWifiInfo();
                 info.Connected = true;
-                info.Adapter = Marshal.PtrToStringUni(new IntPtr(item.ToInt64() + 16)) ?? "";
+                info.Adapter = (Marshal.PtrToStringUni(IntPtr.Add(item, 16), 256) ?? "").Split('\0')[0];
                 int size;
                 IntPtr data;
                 int rc = WlanQueryInterface(handle, ref guid, OpCurrentConnection, IntPtr.Zero, out size, out data, IntPtr.Zero);
@@ -4905,17 +4912,20 @@ public static class PingWatchWifi
                 {
                     try
                     {
-                        // WLAN_CONNECTION_ATTRIBUTES: state, mode, WCHAR[256] profile, then
-                        // WLAN_ASSOCIATION_ATTRIBUTES at 520: SSID length + 32 bytes, BSS type,
-                        // BSSID (6 bytes, padded), PHY type, PHY index, signal quality at 576
-                        int ssidLen = Math.Max(0, Math.Min(32, Marshal.ReadInt32(data, 520)));
-                        byte[] ssid = new byte[ssidLen];
-                        Marshal.Copy(new IntPtr(data.ToInt64() + 524), ssid, 0, ssidLen);
-                        info.Ssid = System.Text.Encoding.UTF8.GetString(ssid);
-                        byte[] mac = new byte[6];
-                        Marshal.Copy(new IntPtr(data.ToInt64() + 560), mac, 0, 6);
-                        info.Bssid = BitConverter.ToString(mac).Replace('-', ':').ToLowerInvariant();
-                        info.Quality = Marshal.ReadInt32(data, 576);
+                        if (size >= 580)
+                        {
+                            // WLAN_CONNECTION_ATTRIBUTES: state, mode, WCHAR[256] profile, then
+                            // WLAN_ASSOCIATION_ATTRIBUTES at 520: SSID length + 32 bytes, BSS type,
+                            // BSSID (6 bytes, padded), PHY type, PHY index, signal quality at 576
+                            int ssidLen = Math.Max(0, Math.Min(32, Marshal.ReadInt32(data, 520)));
+                            byte[] ssid = new byte[ssidLen];
+                            Marshal.Copy(IntPtr.Add(data, 524), ssid, 0, ssidLen);
+                            info.Ssid = System.Text.Encoding.UTF8.GetString(ssid);
+                            byte[] mac = new byte[6];
+                            Marshal.Copy(IntPtr.Add(data, 560), mac, 0, 6);
+                            info.Bssid = BitConverter.ToString(mac).Replace('-', ':').ToLowerInvariant();
+                            info.Quality = Marshal.ReadInt32(data, 576);
+                        }
                     }
                     finally { WlanFreeMemory(data); }
                 }
@@ -5024,20 +5034,25 @@ function Step-Wifi([DateTime]$Now) {
 # added to the OUTAGE line: what the Wi-Fi signal was doing when it started
 function Get-WifiOutageNote {
     if ($script:Wifi) {
+        if ($script:Wifi.Quality -lt 0) { return '' }
         $note = " [Wi-Fi signal $($script:Wifi.Quality)%"
         $min = 101
         foreach ($s in $script:WifiRecent) { if ($s.Q -ge 0 -and $s.Q -lt $min) { $min = $s.Q } }
         if ($min -le 100 -and $min -lt $script:Wifi.Quality) { $note += ", weakest in the last minute $min%" }
-        if ($script:Wifi.Quality -ge 0 -and $script:Wifi.Quality -lt 40) { $note += ' - weak' }
+        if ($script:Wifi.Quality -lt 40) { $note += ' - weak' }
         return $note + ']'
     }
     if ($script:WifiLast -and ([DateTime]::Now - $script:WifiLastAt).TotalSeconds -lt 60) {
-        return " [Wi-Fi had disconnected; signal before that $($script:WifiLast.Quality)%]"
+        if ($script:WifiLast.Quality -ge 0) {
+            return " [Wi-Fi had disconnected; signal before that $($script:WifiLast.Quality)%]"
+        }
+        return ' [Wi-Fi had disconnected]'
     }
     return ''
 }
 
 function Reset-Wifi {
+    $script:WifiOff = $false
     $script:Wifi = $null
     $script:WifiLast = $null
     $script:WifiText = ''
