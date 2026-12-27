@@ -5090,18 +5090,18 @@ function Step-MonthlyReport([DateTime]$Now) {
     $prev = $thisMonth.AddMonths(-1)
     $tag = $prev.ToString('yyyy-MM')
     if ($script:ReportDoneMonth -eq $tag) { return }
-    $script:ReportDoneMonth = $tag
     $path = Join-Path $ReportDir "PingWatch-report-$tag.txt"
-    if (Test-Path -LiteralPath $path) { return }
+    if (Test-Path -LiteralPath $path) { $script:ReportDoneMonth = $tag; return }
     $fromKey = $prev.ToString('yyyy-MM-dd')
     $toKey = $thisMonth.AddDays(-1).ToString('yyyy-MM-dd')
     $has = $false
     foreach ($k in @($script:Daily.Keys)) { if ($k -ge $fromKey -and $k -le $toKey) { $has = $true; break } }
-    if (-not $has) { return }                      # PingWatch didn't run last month
+    if (-not $has) { $script:ReportDoneMonth = $tag; return }      # PingWatch didn't run last month
     try {
         if (-not (Test-Path -LiteralPath $ReportDir)) { [void](New-Item -ItemType Directory -Path $ReportDir) }
         Save-Daily
         New-IspReport -Days 0 -PeriodFrom $prev -PeriodTo $thisMonth -FromKey $fromKey -ToKey $toKey -SaveTo $path
+        $script:ReportDoneMonth = $tag
         Write-Log ("Monthly report for {0} saved: {1}" -f $prev.ToString('MMMM yyyy', [Globalization.CultureInfo]::InvariantCulture), $path) -ToFile
     } catch { Write-CrashLog $_ 'monthly report' }
 }
@@ -5704,7 +5704,9 @@ function Update-Incident([DateTime]$Now) {
 
 function Add-SpikeToGroup($Row, [int]$Ms, [DateTime]$Now) {
     if (-not $script:SpikeGroup) { $script:SpikeGroup = @{ Start = $Now; Rows = @{}; Max = 0 } }
-    $script:SpikeGroup.Rows[$Row.Index] = $Ms
+    if (-not $script:SpikeGroup.Rows.ContainsKey($Row.Index) -or $Ms -gt $script:SpikeGroup.Rows[$Row.Index]) {
+        $script:SpikeGroup.Rows[$Row.Index] = $Ms
+    }
     if ($Ms -gt $script:SpikeGroup.Max) { $script:SpikeGroup.Max = $Ms }
 }
 
@@ -6036,7 +6038,8 @@ function Show-Summary {
 # Plain-text report for a period, written to be attached to a support ticket.
 function New-IspReport([int]$Days, [DateTime]$PeriodFrom = [DateTime]::MinValue, [DateTime]$PeriodTo = [DateTime]::MaxValue,
                        [string]$FromKey = '', [string]$ToKey = '', [string]$SaveTo = '') {
-    $now = Get-Date
+    $generatedAt = Get-Date
+    $now = $generatedAt
     if ($SaveTo) {
         $from = $PeriodFrom              # monthly report: a fixed period, saved without asking
         $now = $PeriodTo
@@ -6075,14 +6078,22 @@ function New-IspReport([int]$Days, [DateTime]$PeriodFrom = [DateTime]::MinValue,
     $L = New-Object 'System.Collections.Generic.List[string]'
     if ($SaveTo) { $L.Add(('MONTHLY CONNECTION REPORT - {0}' -f $from.ToString('MMMM yyyy', [Globalization.CultureInfo]::InvariantCulture))) }
     else { $L.Add('INTERNET CONNECTION REPORT') }
-    $L.Add(('Period:    {0:yyyy-MM-dd HH:mm} to {1:yyyy-MM-dd HH:mm}  (times are this computer''s local time, {2})' -f $from, $now, [TimeZoneInfo]::Local.StandardName))
-    $L.Add(('Generated: {0:yyyy-MM-dd HH:mm} by PingWatch' -f $now))
+    $tz = [TimeZoneInfo]::Local
+    $tzName = $tz.StandardName
+    if ($tz.IsDaylightSavingTime($now)) { $tzName = $tz.DaylightName }
+    $tzOff = $tz.GetUtcOffset($now)
+    $tzSign = '+'
+    if ($tzOff.Ticks -lt 0) { $tzSign = '-' }
+    $tzLabel = '{0}, UTC{1}{2:hh\:mm}' -f $tzName, $tzSign, $tzOff.Duration()
+    $L.Add(('Period:    {0:yyyy-MM-dd HH:mm} to {1:yyyy-MM-dd HH:mm}  (times are this computer''s local time, {2})' -f $from, $now, $tzLabel))
+    $L.Add(('Generated: {0:yyyy-MM-dd HH:mm} by PingWatch' -f $generatedAt))
     $L.Add('')
     $L.Add('HOW IT WAS MEASURED')
     $L.Add(('  Each target below was checked every {0} s (ping, a TCP connection for host:port, or a DNS lookup for dns), with a {1} ms timeout.' -f [int]$numInterval.Value, [int]$numTimeout.Value))
     $L.Add(('  A target counts as DOWN after {0} missed checks in a row. A SPIKE is a single reply slower than {1} ms.' -f [int]$numThreshold.Value, [int]$numSpike.Value))
     if ($chkPathOrder.Checked) { $L.Add('  Targets are listed in path order, from this computer outwards:') } else { $L.Add('  Targets:') }
     for ($i = 0; $i -lt [int]$numCount.Value; $i++) {
+        if (-not $Rows[$i].Check.Checked) { continue }
         $t = $Rows[$i].Box.Text.Trim()
         if (-not $t) { continue }
         $nm = $Rows[$i].NameBox.Text.Trim()
