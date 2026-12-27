@@ -113,6 +113,11 @@ try {
         [System.Reflection.CallingConventions]::Standard, [uint32], [Type[]]@([IntPtr], [uint32]),
         [System.Runtime.InteropServices.CallingConvention]::Winapi, [System.Runtime.InteropServices.CharSet]::Auto)
     $guiMethod.SetImplementationFlags([System.Reflection.MethodImplAttributes]::PreserveSig)
+    $destroyIconMethod = $pwType.DefinePInvokeMethod('DestroyIcon', 'user32.dll',
+        [System.Reflection.MethodAttributes]'Public, Static, PinvokeImpl',
+        [System.Reflection.CallingConventions]::Standard, [bool], [Type[]]@([IntPtr]),
+        [System.Runtime.InteropServices.CallingConvention]::Winapi, [System.Runtime.InteropServices.CharSet]::Auto)
+    $destroyIconMethod.SetImplementationFlags([System.Reflection.MethodImplAttributes]::PreserveSig)
     # GetBestInterface: which network adapter Windows uses to reach an IPv4 address (a VPN's
     # adapter while one is connected), so PingWatch can use the DNS server Windows really uses
     $bestMethod = $pwType.DefinePInvokeMethod('GetBestInterface', 'iphlpapi.dll',
@@ -188,7 +193,7 @@ trap {
     if ($script:StartupDone) { Write-CrashLog $_ 'running'; continue }
     Write-CrashLog $_ 'startup'
     try {
-        [void][System.Windows.Forms.MessageBox]::Show("PingWatch couldn't start:`r`n`r`n$($_.Exception.Message)`r`n`r`nDetails were saved in PingWatch-crash.log beside PingWatch.ps1.", 'PingWatch',
+        [void][System.Windows.Forms.MessageBox]::Show("PingWatch couldn't start:`r`n`r`n$($_.Exception.Message)`r`n`r`nDetails were saved in $CrashLogPath.", 'PingWatch',
             [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
     } catch { }
     exit 1
@@ -929,9 +934,15 @@ function Format-Duration([TimeSpan]$ts) {
 # 32 px window icon.
 function New-PathIcon([System.Drawing.Color]$Color, [int]$Size) {
     $bmp = New-PathBitmap $Color $Size
-    $icon = [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
-    $bmp.Dispose()
-    return $icon
+    try {
+        $hIcon = $bmp.GetHicon()
+        $raw = [System.Drawing.Icon]::FromHandle($hIcon)
+        try { $copy = [System.Drawing.Icon]$raw.Clone() } finally {
+            $raw.Dispose()
+            if ($script:NativeType) { try { [void]$script:NativeType.GetMethod('DestroyIcon').Invoke($null, @($hIcon)) } catch { } }
+        }
+        return $copy
+    } finally { $bmp.Dispose() }
 }
 
 function New-PathBitmap([System.Drawing.Color]$Color, [int]$Size) {
@@ -1113,9 +1124,10 @@ function Add-Label([string]$Text, [int]$X, [int]$Y, [int]$W = 150, $Parent = $fo
 }
 # a label only as wide as its text (1 px when blank); its height stays as set, so it never
 # reaches into the control below it
-function Set-LabelFit($Lbl, [int]$Slack = 2) {
+function Set-LabelFit($Lbl, [int]$Slack = 2, [int]$MaxWidth = 0) {
     $w = 1
     if ($Lbl.Text) { $w = $Lbl.GetPreferredSize([System.Drawing.Size]::Empty).Width + $Slack }
+    if ($MaxWidth -gt 0 -and $w -gt $MaxWidth) { $w = $MaxWidth }
     $Lbl.AutoSize = $false
     if ($Lbl.Width -ne $w) { $Lbl.Width = $w }
 }
@@ -1124,9 +1136,9 @@ function Set-LabelFit($Lbl, [int]$Slack = 2) {
 # digits). It is never hidden for being blank: the scrolling list moves only controls that are
 # showing, so a label hidden during a scroll would come back out of line with its row.
 $script:FitLen = @{}
-function Update-RowLabelFit($Lbl, [string]$Key) {
+function Update-RowLabelFit($Lbl, [string]$Key, [int]$MaxWidth = 0) {
     $len = $Lbl.Text.Length
-    if ($script:FitLen[$Key] -ne $len) { $script:FitLen[$Key] = $len; Set-LabelFit $Lbl 8 }
+    if ($script:FitLen[$Key] -ne $len) { $script:FitLen[$Key] = $len; Set-LabelFit $Lbl 8 $MaxWidth }
 }
 function Add-Number([int]$X, [int]$Y, [int]$Min, [int]$Max, $Value, $Parent = $form) {
     $num = New-Object System.Windows.Forms.NumericUpDown
@@ -1177,7 +1189,8 @@ $btnDetect.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(
 $btnDetect.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(0, 66, 124)
 $btnDetect.BackColor = $Colors['Hint']
 $btnDetect.ForeColor = [System.Drawing.Color]::White
-$btnDetect.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+$BoldFont = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+$btnDetect.Font = $BoldFont
 $btnDetect.Cursor = [System.Windows.Forms.Cursors]::Hand
 $btnDetect.add_EnabledChanged({
     if ($btnDetect.Enabled) {
@@ -1512,7 +1525,7 @@ $lblRowsHint = New-Object System.Windows.Forms.Label
 $lblRowsHint.AutoSize = $false
 $lblRowsHint.Size = New-Object System.Drawing.Size(400, 20)
 $lblRowsHint.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
-$lblRowsHint.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+$lblRowsHint.Font = $BoldFont
 $lblRowsHint.Cursor = [System.Windows.Forms.Cursors]::Hand
 $lblRowsHint.Visible = $false
 $form.Controls.Add($lblRowsHint)
@@ -1533,7 +1546,7 @@ for ($i = 0; $i -lt $MaxTargets; $i++) {
     $numLbl = New-Object System.Windows.Forms.Label
     $numLbl.Text = ('{0}.' -f ($i + 1))
     $numLbl.ForeColor = $SeriesColors[$i]
-    $numLbl.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $numLbl.Font = $BoldFont
     $numLbl.Location = New-Object System.Drawing.Point(32, ($y + 4))
     $numLbl.Size = New-Object System.Drawing.Size(24, 20)
     $pnlRows.Controls.Add($numLbl)
@@ -1560,15 +1573,16 @@ for ($i = 0; $i -lt $MaxTargets; $i++) {
     $kind.ForeColor = [System.Drawing.Color]::DimGray
     $kind.Text = ''
     $kind.Tag = $i
+    $kind.AutoEllipsis = $true
     $kind.Width = 1                                # as wide as its text; 1 px while blank
-    $kind.add_TextChanged({ param($src, $evt) Update-RowLabelFit $src ('K' + $src.Tag) })
+    $kind.add_TextChanged({ param($src, $evt) Update-RowLabelFit $src ('K' + $src.Tag) 78 })
     $pnlRows.Controls.Add($kind)
 
     $status = New-Object System.Windows.Forms.Label
     $status.Size = New-Object System.Drawing.Size(130, 23)
     $status.Location = New-Object System.Drawing.Point(0, $y)
     $status.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
-    $status.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $status.Font = $BoldFont
     $status.ForeColor = [System.Drawing.Color]::White
     $status.BackColor = $Colors['Off']
     $status.Text = 'Stopped'
@@ -1578,8 +1592,10 @@ for ($i = 0; $i -lt $MaxTargets; $i++) {
     $loss.Location = New-Object System.Drawing.Point(0, ($y + 4))
     $loss.Size = New-Object System.Drawing.Size(134, 20)
     $loss.Text = ''
-    $loss.Tag = $i                                 # as wide as its text; 1 px while blank
-    $loss.add_TextChanged({ param($src, $evt) Update-RowLabelFit $src ('L' + $src.Tag) })
+    $loss.AutoEllipsis = $true
+    $loss.Width = 1                                # as wide as its text; 1 px while blank
+    $loss.Tag = $i
+    $loss.add_TextChanged({ param($src, $evt) Update-RowLabelFit $src ('L' + $src.Tag) 136 })
     $pnlRows.Controls.Add($loss)
 
     $Rows.Add(@{
@@ -1621,7 +1637,7 @@ $btnStart   = Add-Button 'Start Watching' 298 $TopY
 $btnStart.Size = New-Object System.Drawing.Size(116, 27)
 $btnStart.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
 $btnStart.FlatAppearance.BorderSize = 0
-$btnStart.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+$btnStart.Font = $BoldFont
 $btnStart.Cursor = [System.Windows.Forms.Cursors]::Hand
 $toolTip.SetToolTip($btnStart, 'Start or stop watching all targets (the same as clicking the big bar)')
 function Update-StartButtonLook {
@@ -2016,9 +2032,12 @@ function Update-Layout {
     $lblOverall.Top = $by + 40; $lblOverall.Width = $inner
     Update-OverallLayout
     # outage panel fills the space right of the top controls, when there is room for it
-    $ow = $W - 12 - 532
+    $ox = 532
+    if (-not $script:ShowPlot) { $ox = 448 }
+    $ow = $W - 12 - $ox
     if ($ow -ge 200) {
         $pnlOutage.Visible = $true
+        $pnlOutage.Left = $ox
         $pnlOutage.Width = $ow
         $lblOutTitle.Width = $ow - 12
         foreach ($ol in $OutLines) { $ol.Width = $ow - 12 }
@@ -2149,7 +2168,7 @@ function Test-QuietNow {
 function Set-RowStatus($Row, [string]$Text, [string]$Kind, [string]$Detail) {
     if ($Row.Status.Text -ne $Text) { $Row.Status.Text = $Text }
     if ($Row.Status.BackColor.ToArgb() -ne $Colors[$Kind].ToArgb()) { $Row.Status.BackColor = $Colors[$Kind] }
-    if ($Detail -and $Detail -ne $Row.TipStatus) { $toolTip.SetToolTip($Row.Status, $Detail); $Row.TipStatus = $Detail }
+    if ($Detail -ne $Row.TipStatus) { $toolTip.SetToolTip($Row.Status, $Detail); $Row.TipStatus = $Detail }
     Update-RowLoss $Row
 }
 
@@ -2179,6 +2198,7 @@ function Update-RowLoss($Row) {
         if ($lossTip -ne $Row.TipLoss) { $toolTip.SetToolTip($Row.Loss, $lossTip); $Row.TipLoss = $lossTip }
     } else {
         $Row.Loss.Text = ''
+        if ($Row.TipLoss) { $toolTip.SetToolTip($Row.Loss, ''); $Row.TipLoss = '' }
     }
 }
 
@@ -3070,7 +3090,7 @@ function Switch-Mute {
         if ($r.State -eq 'Down') {
             $label = 'DOWN'
             if ($script:Muted) { $label = 'MUTED' }
-            Set-RowStatus $r ('{0} {1}' -f $label, (Format-Duration ($now - $r.DownSince))) 'Down' ''
+            Set-RowStatus $r ('{0} {1}' -f $label, (Format-Duration ($now - $r.DownSince))) 'Down' $r.TipStatus
         }
     }
     Update-Overall
@@ -7572,6 +7592,7 @@ function Switch-Plot {
 }
 
 function Show-Main {
+    if ($script:Closing -or $form.IsDisposed) { return }
     $form.Show()
     if ($form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized) {
         $form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
@@ -8154,7 +8175,8 @@ function Show-Help([string]$Heading = '') {
         $hb.WordWrap = $true
         $hb.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
         $hb.BackColor = [System.Drawing.Color]::White
-        $hb.Font = New-Object System.Drawing.Font('Consolas', 10)
+        if (-not $script:HelpFont) { $script:HelpFont = New-Object System.Drawing.Font('Consolas', 10) }
+        $hb.Font = $script:HelpFont
         $hb.Dock = [System.Windows.Forms.DockStyle]::Fill
         $hb.Text = $HelpText -replace "`r?`n", "`r`n"
 
@@ -8420,27 +8442,32 @@ $form.add_FormClosing({
         return
     }
     $script:Closing = $true
-    $timer.Stop()
-    foreach ($r in $Rows) { Stop-Trace $r }
-    # anything still going on is recorded first, as Stop does: otherwise an outage that was
-    # still in progress at Exit or a Windows shutdown would be missing from the records
-    if ($script:Running) {
-        try {
-            $why = 'PingWatch was closed'
-            if ($script:Incident) { Close-Incident ([DateTime]::Now) $why }
-            Close-NetOutage "still down when $why"
-            Invoke-SpikeFlush ([DateTime]::Now) -Force
-            Complete-LoadEpisode
-            foreach ($r in $Rows) { if ($r.State -ne 'Off') { Close-RowSession $r $why } }
-        } catch { Write-CrashLog $_ 'closing' }
+    try {
+        foreach ($tm in @($timer, $outageTimer, $showTimer)) {
+            if ($tm) { try { $tm.Stop(); $tm.Dispose() } catch { } }
+        }
+        foreach ($r in $Rows) { Stop-Trace $r }
+        # anything still going on is recorded first, as Stop does: otherwise an outage that was
+        # still in progress at Exit or a Windows shutdown would be missing from the records
+        if ($script:Running) {
+            try {
+                $why = 'PingWatch was closed'
+                if ($evt.CloseReason -eq [System.Windows.Forms.CloseReason]::WindowsShutDown) { $why = 'Windows shut down' }
+                if ($script:Incident) { Close-Incident ([DateTime]::Now) $why }
+                Close-NetOutage "still down when $why"
+                Invoke-SpikeFlush ([DateTime]::Now) -Force
+                Complete-LoadEpisode
+                foreach ($r in $Rows) { if ($r.State -ne 'Off') { Close-RowSession $r $why } }
+            } catch { Write-CrashLog $_ 'closing' }
+        }
+        Save-Daily
+        Close-HistoryWriter
+        if ($script:Running) { Write-Log 'Closed while watching' -ToFile }
+        Save-FormSettings
+        Stop-Chime
+    } finally {
+        try { $tray.Visible = $false; $tray.Dispose() } catch { }
     }
-    Save-Daily
-    Close-HistoryWriter
-    if ($script:Running) { Write-Log 'Closed while watching' -ToFile }
-    Save-FormSettings
-    Stop-Chime
-    $tray.Visible = $false
-    $tray.Dispose()
 })
 
 Import-Daily
@@ -8463,18 +8490,21 @@ try {
 } catch {
     Write-CrashLog $_ 'main window'
     try {
-        [void][System.Windows.Forms.MessageBox]::Show("PingWatch stopped because of an error:`r`n`r`n$($_.Exception.Message)`r`n`r`nDetails were saved in PingWatch-crash.log beside PingWatch.ps1.", 'PingWatch',
+        [void][System.Windows.Forms.MessageBox]::Show("PingWatch stopped because of an error:`r`n`r`n$($_.Exception.Message)`r`n`r`nDetails were saved in $CrashLogPath.", 'PingWatch',
             [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
     } catch { }
-}
-
-# after Import Settings: let go of this folder's single-instance lock, then start a fresh copy
-if ($script:RestartAfterExit) {
+} finally {
+    foreach ($ic in @($Icons.Values) + @($TrayIcons.Values)) { try { if ($ic) { $ic.Dispose() } } catch { } }
+    foreach ($f in @($BoldFont, $PlotFont, $PlotFontB, $OutTitleFont, $OutLineFont, $SideFont, $SideFontB, $script:HelpFont)) { try { if ($f) { $f.Dispose() } } catch { } }
     try { $script:InstanceMutex.ReleaseMutex() } catch { }
     try { $script:InstanceMutex.Dispose(); $script:ShowSignal.Dispose() } catch { }
+}
+
+# after Import Settings: start a fresh copy now that this folder's single-instance lock is released
+if ($script:RestartAfterExit) {
     try {
         $hostExe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
         $relaunchArgs = '"{0}" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "{1}"' -f $hostExe, $ScriptPath
-        Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\conhost.exe') -ArgumentList $relaunchArgs -WorkingDirectory (Split-Path -Parent $ScriptPath)
-    } catch { }
+        Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\conhost.exe') -ArgumentList $relaunchArgs -WorkingDirectory (Split-Path -Parent $ScriptPath) -WindowStyle Minimized
+    } catch { Write-CrashLog $_ 'restart' }
 }
