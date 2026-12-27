@@ -2185,9 +2185,18 @@ function Update-RowLoss($Row) {
 # stop any check in flight and mark the row idle (statistics are kept)
 function Clear-RowRuntime($Row) {
     if ($Row.TcpClient) { try { $Row.TcpClient.Close() } catch { } }
+    if ($Row.Pinger) {
+        try { $Row.Pinger.SendAsyncCancel() } catch { }
+        try { $Row.Pinger.Dispose() } catch { }
+        $Row.Pinger = $null
+    }
     $Row.TcpClient = $null
     $Row.DnsTask = $null
     $Row.PingTask = $null
+    $Row.ProbeKind = ''
+    $Row.ProbeWatch = $null
+    $Row.PingAddr = $null
+    $Row.SideFor = $false
     $Row.ConsecFail = 0
     $Row.SlowCount = 0
     $Row.IsSlow = $false
@@ -2283,6 +2292,7 @@ function Read-RowTarget($Row) {
         $Row.Display = 'DNS lookup'
         if ($parsed.DnsServer) { $Row.Display = "DNS lookup ($($parsed.DnsServer))" }
     }
+    if ($Row.HostName -ne $parsed.HostName) { $Row.PingAddr = $null; $Row.SideFor = $false }
     $Row.HostName = $parsed.HostName
     $Row.Port     = $parsed.Port
     $Row.HasPort  = $parsed.HasPort
@@ -2622,7 +2632,11 @@ function Update-NetOutage([string]$LocalV, [string]$NetV, $LocalRows, $NetRows) 
         else { $failing = @($NetRows); $script:NetOutDetail = 'internet down, local network OK' }
         if (($LocalV -eq 'none' -or $LocalV -eq 'OTHER') -and $NetV -eq 'DOWN') { $script:NetOutDetail = 'internet down' }
         $start = [DateTime]::Now
-        foreach ($r in $failing) { if ($r.FirstFailAt -gt [DateTime]::MinValue -and $r.FirstFailAt -lt $start) { $start = $r.FirstFailAt } }
+        foreach ($r in $failing) {
+            $t0 = $r.DownSince
+            if ($t0 -le [DateTime]::MinValue) { $t0 = $r.FirstFailAt }
+            if ($t0 -gt [DateTime]::MinValue -and $t0 -lt $start) { $start = $t0 }
+        }
         $script:NetOutStart = $start
         Write-Log ("OUTAGE - {0} (since {1:HH:mm:ss}){2}{3}" -f $script:NetOutDetail, $start, (Get-WifiOutageNote), (Get-AdapterOutageNote)) -ToFile
     } elseif ($isOut -and $LocalV -eq 'DOWN' -and $script:NetOutDetail -ne 'local network down') {
@@ -3018,6 +3032,11 @@ function Switch-Row($Row) {
     if ($Row.Check.Checked) {
         Read-RowTarget $Row
         if (-not $Row.Target) { return }
+        if ($Row.HasPort -and ($Row.Port -lt 1 -or $Row.Port -gt 65535)) {
+            $Row.Check.Checked = $false
+            [void][System.Windows.Forms.MessageBox]::Show($form, "Invalid port in '$($Row.Target)'. Port must be between 1 and 65535.", 'PingWatch')
+            return
+        }
         if ($Row.Port -gt 0 -or $Row.IsDns) { Initialize-TcpHelper }
         Enable-Row $Row 0
         Write-Log "[$($Row.Display)] resumed" -ToFile
@@ -3647,6 +3666,7 @@ function Register-Result($Row, [bool]$Ok, [string]$Detail, $Rtt) {
         $Row.History.RemoveAt(0); $Row.HistTime.RemoveAt(0)
     }
     Write-HistoryLine $Row $now $Ok $Rtt $busy
+    $Row.Checks++
     $day = Get-DayStats $Row $now
     $day.Checks++
     if ($busy) { $Row.ChecksLoad++; $day.ChecksLoad = [int]$day.ChecksLoad + 1 }
@@ -3775,6 +3795,7 @@ function Register-Result($Row, [bool]$Ok, [string]$Detail, $Rtt) {
             # when the rows further along stopped answering too
             $pathLastOk = Get-PathLastOk $Row
             if ($pathLastOk -gt $Row.DownSince) { $Row.DownSince = $pathLastOk }
+            $Row.FirstFailAt = $Row.DownSince
             $Row.PathOkNoReply = $false
         }
         $script:DownCounts[$Row.Display] = 1 + [int]$script:DownCounts[$Row.Display]   # for the outage panel
@@ -3785,7 +3806,7 @@ function Register-Result($Row, [bool]$Ok, [string]$Detail, $Rtt) {
         $day.DownSec += ($now - $Row.DownSince).TotalSeconds   # the misses before the alarm count as down too
         $lastSeen = 'no reply since Start'
         if ($Row.LastOkAt -ne [DateTime]::MinValue) { $lastSeen = 'last reply at {0:HH:mm:ss}' -f $Row.LastOkAt }
-        Write-Log ("[{0}] DOWN - {1} misses in a row ({2}){3} - {4}{5}" -f $name, $Row.ConsecFail, $lastSeen, $busyTag, $Detail, (Get-TrafficNote $Row.FirstFailAt.AddSeconds(-2))) -ToFile
+        Write-Log ("[{0}] DOWN - {1} misses in a row ({2}){3} - {4}{5}" -f $name, $Row.ConsecFail, $lastSeen, $busyTag, $Detail, (Get-TrafficNote $Row.DownSince.AddSeconds(-2))) -ToFile
         Start-Trace $Row
         Invoke-Chime 'Down'
         if ($script:RepeatSec -gt 0) { $script:NextAlarmAt = $now.AddSeconds($script:RepeatSec) }
@@ -4404,7 +4425,6 @@ function Step-Row($Row, [DateTime]$Now) {
     if ($Now -ge $Row.NextPingAt) {
         $Row.NextPingAt = $Now.AddSeconds($script:IntervalSec)
         $Row.CycleStart = $Now
-        $Row.Checks++
         if ($Row.IsDns) {
             if (-not $script:TcpHelper) {
                 Register-Result $Row $false 'DNS check not available on this PC (helper could not be built)' $null
