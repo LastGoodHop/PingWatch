@@ -69,7 +69,7 @@
 .EXAMPLE
     powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File .\PingWatch.ps1 -Target 192.168.1.1,example.com:443 -AutoStart -Minimized
 #>
-[CmdletBinding()]
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [string[]]$Target,
     [int]$Interval = 0,
@@ -159,6 +159,7 @@ $CrashLogPath = Join-Path $AppDir 'PingWatch-crash.log'
 # Records an unexpected error with everything needed to fix it: time, version, the error and
 # where in the script it happened. Each different error is written once per run (at most 25),
 # so a fault that repeats every tick can't fill the disk. The file rolls over at 512 KB.
+$AppVersion = '1.0.0'    # shown in the title bar, crash log, and Help > About as "v1.0.0"
 $script:CrashSeen  = @{}
 $script:CrashCount = 0
 function Write-CrashLog($Err, [string]$Where) {
@@ -365,7 +366,6 @@ $script:ShowPlot   = [bool]$Settings['ShowPlot']
 $script:LayoutOverflow = $false
 if (@('All', 'Normal') -notcontains [string]$Settings['PlotScale']) { $Settings['PlotScale'] = 'All' }
 $script:PlotScale  = [string]$Settings['PlotScale']
-$AppVersion = '1.0.0'    # shown in the title bar and Help > About as "v1.0.0"
 $HistoryMax = 5000      # checks kept in memory per target for the graph and CSV export
 $HistoryDir = Join-Path $AppDir 'history'
 $DailyPath  = Join-Path $HistoryDir 'PingWatch-daily.json'
