@@ -786,7 +786,7 @@ function Get-SoundLabel([string]$Kind) { if ($Kind -eq 'Down') { return 'Down' }
 function Step-CustomSound {
     if ($script:MediaPlayer -and [DateTime]::Now -ge $script:MediaStopAt) {
         $script:MediaStopAt = [DateTime]::MaxValue
-        try { $script:MediaPlayer.Stop() } catch { }
+        try { $script:MediaPlayer.Stop(); $script:MediaPlayer.Close() } catch { }
     }
 }
 
@@ -822,6 +822,7 @@ function Invoke-SoundBytes([string]$Kind, [string]$Style, [DateTime]$Now) {
     $stream = New-Object System.IO.MemoryStream (,$bytes)
     $script:Player = New-Object System.Media.SoundPlayer($stream)
     $script:Player.Play()
+    $script:MediaStopAt = [DateTime]::MaxValue
     # 16-bit mono at 16 kHz = 32000 bytes per second after the 44-byte header
     $script:ChimeUntil = $Now.AddSeconds(($bytes.Length - 44) / 32000.0)
 }
@@ -829,7 +830,7 @@ function Invoke-SoundBytes([string]$Kind, [string]$Style, [DateTime]$Now) {
 # plays the user's own file for Down or Up; $false if it can't (then the caller uses Chime)
 function Invoke-CustomSound([string]$Kind, [DateTime]$Now) {
     $path = [string]$Settings["${Kind}SoundFile"]
-    if (-not $path -or -not (Test-Path -LiteralPath $path)) {
+    if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) {
         if (-not $script:MissingNoted.ContainsKey("$Kind|$path")) {
             $script:MissingNoted["$Kind|$path"] = $true
             Write-Log ("The custom {0} sound file wasn't found ({1}); playing the built-in Chime instead" -f (Get-SoundLabel $Kind).ToLower(), $path) -ToFile
@@ -839,10 +840,18 @@ function Invoke-CustomSound([string]$Kind, [DateTime]$Now) {
     $mp = Get-MediaPlayer
     if (-not $mp) { return $false }
     if ($script:Player) { try { $script:Player.Stop() } catch { } }
-    $script:MediaKind = $Kind
-    $mp.Volume = $MediaVolumes[[string]$Settings['Volume']]
-    $mp.Open((New-Object System.Uri($path)))
-    $mp.Play()
+    try {
+        $full = [System.IO.Path]::GetFullPath($path)
+        $esc = ($full -replace '\\', '/') -replace '%', '%25' -replace '#', '%23' -replace '\?', '%3F' -replace ' ', '%20'
+        if ($full.StartsWith('\\')) { $uri = New-Object System.Uri("file:$esc") } else { $uri = New-Object System.Uri("file:///$esc") }
+        $script:MediaKind = $Kind
+        $mp.Volume = $MediaVolumes[[string]$Settings['Volume']]
+        $mp.Open($uri)
+        $mp.Play()
+    } catch {
+        Write-Log ("Couldn't play the custom {0} sound ({1}); playing the built-in Chime instead" -f (Get-SoundLabel $Kind).ToLower(), $_.Exception.Message) -ToFile
+        return $false
+    }
     # until the file reports its length (MediaOpened), assume 3 seconds
     $script:ChimeUntil = $Now.AddSeconds(3)
     $script:MediaStopAt = $Now.AddSeconds($CustomSoundMaxSec)
@@ -901,7 +910,7 @@ function Invoke-Chime([string]$Kind, [switch]$Repeat, [switch]$Force) {
 
 function Stop-Chime {
     if ($script:Player) { try { $script:Player.Stop() } catch { } }
-    if ($script:MediaPlayer) { try { $script:MediaPlayer.Stop() } catch { } }
+    if ($script:MediaPlayer) { try { $script:MediaPlayer.Stop(); $script:MediaPlayer.Close() } catch { } }
     $script:MediaStopAt = [DateTime]::MaxValue
     $script:ChimeUntil = [DateTime]::MinValue
     $script:PendingChime = ''
@@ -1277,10 +1286,15 @@ $script:SoundPrev = @{}
 function Update-SoundFileLabel([string]$Kind) {
     $lbl = $script:SoundFileLabels[$Kind]
     $path = [string]$Settings["${Kind}SoundFile"]
-    if ([string]$Settings["${Kind}Sound"] -eq 'Custom' -and $path) {
-        $lbl.Text = 'File: ' + [System.IO.Path]::GetFileName($path) + ' (click to change)'
+    if ([string]$Settings["${Kind}Sound"] -eq 'Custom') {
         $lbl.Cursor = [System.Windows.Forms.Cursors]::Hand
-        $toolTip.SetToolTip($lbl, "$path`r`nClick to choose a different file.")
+        if ($path) {
+            $lbl.Text = 'File: ' + [System.IO.Path]::GetFileName($path) + ' (click to change)'
+            $toolTip.SetToolTip($lbl, "$path`r`nClick to choose a different file.")
+        } else {
+            $lbl.Text = 'No file chosen (click to choose)'
+            $toolTip.SetToolTip($lbl, 'Click to choose a .wav, .mp3 or .wma sound file.')
+        }
     } else {
         $lbl.Cursor = [System.Windows.Forms.Cursors]::Default
         $lbl.Text = ''
@@ -1290,14 +1304,18 @@ function Update-SoundFileLabel([string]$Kind) {
 # asks for a sound file; $true if one was chosen
 function Select-SoundFile([string]$Kind) {
     $ofd = New-Object System.Windows.Forms.OpenFileDialog
-    $ofd.Title = 'PingWatch - Choose the {0} Sound' -f (Get-SoundLabel $Kind)
-    $ofd.Filter = 'Sound files (*.wav;*.mp3;*.wma)|*.wav;*.mp3;*.wma|All files (*.*)|*.*'
-    $old = [string]$Settings["${Kind}SoundFile"]
-    if ($old -and (Test-Path -LiteralPath (Split-Path -Parent $old))) { $ofd.InitialDirectory = Split-Path -Parent $old }
-    else { $ofd.InitialDirectory = [Environment]::GetFolderPath('MyMusic') }
-    if ($ofd.ShowDialog($dlgSettings) -ne [System.Windows.Forms.DialogResult]::OK) { return $false }
-    $Settings["${Kind}SoundFile"] = $ofd.FileName
-    return $true
+    try {
+        $ofd.Title = 'PingWatch - Choose the {0} Sound' -f (Get-SoundLabel $Kind)
+        $ofd.Filter = 'Sound files (*.wav;*.mp3;*.wma)|*.wav;*.mp3;*.wma|All files (*.*)|*.*'
+        $old = [string]$Settings["${Kind}SoundFile"]
+        $dir = ''
+        if ($old) { try { $dir = Split-Path -Parent $old } catch { $dir = '' } }
+        if ($dir -and (Test-Path -LiteralPath $dir -PathType Container)) { $ofd.InitialDirectory = $dir }
+        else { $ofd.InitialDirectory = [Environment]::GetFolderPath('MyMusic') }
+        if ($ofd.ShowDialog($dlgSettings) -ne [System.Windows.Forms.DialogResult]::OK) { return $false }
+        $Settings["${Kind}SoundFile"] = $ofd.FileName
+        return $true
+    } finally { $ofd.Dispose() }
 }
 foreach ($kind in @('Down', 'Up')) {
     if ($kind -eq 'Down') { $text = 'Down Sound' } else { $text = 'Back Up Sound' }
