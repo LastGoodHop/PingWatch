@@ -7222,20 +7222,23 @@ function F([double]$v) { return [float]$v }
 
 function Show-PlotNoData($g, [int]$W, [int]$H, [string]$Text) {
     $sf = New-Object System.Drawing.StringFormat
-    $sf.Alignment = [System.Drawing.StringAlignment]::Center
-    $sf.LineAlignment = [System.Drawing.StringAlignment]::Center
-    $rect = New-Object System.Drawing.RectangleF((F 0), (F 0), (F $W), (F $H))
-    $g.DrawString($Text, $PlotFontB, [System.Drawing.Brushes]::Gray, $rect, $sf)
-    $sf.Dispose()
+    try {
+        $sf.Alignment = [System.Drawing.StringAlignment]::Center
+        $sf.LineAlignment = [System.Drawing.StringAlignment]::Center
+        $rect = New-Object System.Drawing.RectangleF((F 0), (F 0), (F $W), (F $H))
+        $g.DrawString($Text, $PlotFontB, [System.Drawing.Brushes]::Gray, $rect, $sf)
+    } finally { $sf.Dispose() }
 }
 
 function Invoke-DrawPlot($g, [System.Drawing.Size]$Size) {
+    $script:LegendHits = @()
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $g.Clear([System.Drawing.Color]::White)
     $W = $Size.Width; $H = $Size.Height
     $legendW = 232
     $N = $script:PlotPoints
-    $series = @($Rows | Where-Object { $_.History.Count -gt 0 -and ($_.State -ne 'Off' -or -not $script:Running) })
+    $visCount = [int]$numCount.Value
+    $series = @($Rows | Where-Object { $_.Index -lt $visCount -and $_.History.Count -gt 0 -and ($_.State -ne 'Off' -or -not $script:Running) })
     if ($series.Count -eq 0) {
         Show-PlotNoData $g $W $H 'No checks yet. Press Start.'
         return
@@ -7252,9 +7255,11 @@ function Invoke-DrawPlot($g, [System.Drawing.Size]$Size) {
         }
     }
     if ($laneOf.Count -gt 0) {
-        $laneBudget = [Math]::Min(52, [Math]::Max(16, [int]($H * 0.2)))
-        $laneStep = [Math]::Max(2, [Math]::Min(8, [int](($laneBudget - 4) / $laneOf.Count)))
-        $laneH    = [Math]::Max(20, $laneOf.Count * $laneStep + 4)    # at least 20 so "lost" clears the "0 ms" label
+        $maxLaneH = [Math]::Max(0, $H - 14 - 34 - 40)                    # keep at least 40 px for the graph itself
+        $laneBudget = [Math]::Min($maxLaneH, [Math]::Min(52, [Math]::Max(20, [int]($H * 0.2))))
+        $laneStep = [Math]::Min(8.0, [Math]::Max(1.0, ($laneBudget - 4.0) / [double]$laneOf.Count))
+        $laneH    = [Math]::Min($maxLaneH, [Math]::Max(20, [int][Math]::Ceiling($laneOf.Count * $laneStep + 4)))
+        if ($laneH -gt 4 -and ($laneOf.Count * $laneStep + 4) -gt $laneH) { $laneStep = ($laneH - 4.0) / [double]$laneOf.Count }
         $markR    = [Math]::Max(1.5, [Math]::Min(3.5, $laneStep / 2.0 - 0.5))
         $laneOff  = ($laneH - $laneOf.Count * $laneStep) / 2.0           # center the rows in the lane
     } else {
@@ -7310,6 +7315,10 @@ function Invoke-DrawPlot($g, [System.Drawing.Size]$Size) {
     $right.LineAlignment = [System.Drawing.StringAlignment]::Center
     $center = New-Object System.Drawing.StringFormat
     $center.Alignment = [System.Drawing.StringAlignment]::Center
+    $legendFmt = New-Object System.Drawing.StringFormat([System.Drawing.StringFormatFlags]::NoWrap)
+    $legendFmt.Trimming = [System.Drawing.StringTrimming]::EllipsisCharacter
+    $boldFont = $null
+    try {
 
     # horizontal grid + latency labels: 5, 4 or 2 steps, whichever keeps the labels apart
     $gridSteps = 2
@@ -7343,7 +7352,7 @@ function Invoke-DrawPlot($g, [System.Drawing.Size]$Size) {
     }
 
     # x positions: newest check on the right
-    $step = ($R - $L) / ($N - 1)
+    $step = ($R - $L) / [Math]::Max(1, $N - 1)
     $every = [Math]::Max(1, [int][Math]::Ceiling($N / 10))
     for ($i = 0; $i -lt $N; $i++) {
         $ago = $N - 1 - $i
@@ -7357,7 +7366,7 @@ function Invoke-DrawPlot($g, [System.Drawing.Size]$Size) {
     # legend spacing: two lines per target if there is room, otherwise one; with many targets
     # a smaller font, and if that still doesn't fit, two columns of names
     $legendAvail = $H - $legendTop - 4
-    $legendStep = [Math]::Min(30, [int]($legendAvail / $series.Count))
+    $legendStep = [Math]::Min(30, [int][Math]::Floor($legendAvail / [double]$series.Count))
     $twoLine = $legendStep -ge 28
     $legendFont = $PlotFontB
     $legendCols = 1
@@ -7365,7 +7374,7 @@ function Invoke-DrawPlot($g, [System.Drawing.Size]$Size) {
         $legendFont = $PlotFont
         if ($legendStep -lt 13) {
             $legendCols = 2
-            $legendStep = [Math]::Min(30, [int]($legendAvail / [Math]::Ceiling($series.Count / 2.0)))
+            $legendStep = [Math]::Min(30, [int][Math]::Floor($legendAvail / [Math]::Ceiling($series.Count / 2.0)))
         }
     }
     $perCol = [int][Math]::Ceiling($series.Count / [double]$legendCols)
@@ -7396,11 +7405,12 @@ function Invoke-DrawPlot($g, [System.Drawing.Size]$Size) {
         $pen   = New-Object System.Drawing.Pen($lineColor, (F $penW))
         $brush = New-Object System.Drawing.SolidBrush($lineColor)
         $keyBrush = New-Object System.Drawing.SolidBrush($color)
+        try {
         $hist  = $s.History
         $cnt   = [Math]::Min($N, $hist.Count)
         $first = $hist.Count - $cnt
         $seg   = New-Object 'System.Collections.Generic.List[System.Drawing.PointF]'
-        $last  = $null
+        $last  = '-'
         $sum = 0; $ok = 0; $lost = 0
         $prevV = $null; $jitSum = 0.0; $jitCnt = 0
 
@@ -7430,7 +7440,7 @@ function Invoke-DrawPlot($g, [System.Drawing.Size]$Size) {
                     $last = 'LOST'
                 }
             } else {
-                $yv = $v
+                $yv = [Math]::Max(0, $v)
                 if ($null -ne $clipAt -and $v -gt $clipAt) { $yv = $clipAt; if (-not $faded) { $clips.Add(@{ X = $x; V = $v; C = $color }) } }
                 $y = $B - ($yv / $yTop) * ($B - $T)
                 $seg.Add((New-Object System.Drawing.PointF((F $x), (F $y))))
@@ -7454,18 +7464,19 @@ function Invoke-DrawPlot($g, [System.Drawing.Size]$Size) {
         if (-not $twoLine -and $legendCols -eq 1) { $title += "  $last" }
         $titleFont = $legendFont; $titleBrush = [System.Drawing.Brushes]::Black
         if ($focus -eq $s.Index) { $titleFont = $boldFont } elseif ($faded) { $titleBrush = [System.Drawing.Brushes]::Gray }
-        $g.DrawString($title, $titleFont, $titleBrush, (F ($lx + $boxS + 5)), (F $ly))
+        $tx = $lx + $boxS + 5
+        $tw = [Math]::Max(10, $colW - $boxS - 8)
+        $g.DrawString($title, $titleFont, $titleBrush, (New-Object System.Drawing.RectangleF((F $tx), (F $ly), (F $tw), (F ($legendStep + 2)))), $legendFmt)
         $avg = '-'
         if ($ok -gt 0) { $avg = '{0:0.#}' -f ($sum / $ok) }
         if ($twoLine) {
             $jitText = '-'
             if ($jitCnt -gt 0) { $jitText = '{0:0.0}' -f ($jitSum / $jitCnt) }
-            $g.DrawString(('last {0}  avg {1}  jitter {2}  lost {3}' -f $last, $avg, $jitText, $lost), $PlotFont, [System.Drawing.Brushes]::DimGray, (F ($lx + 17)), (F ($ly + 15)))
+            $g.DrawString(('last {0}  avg {1}  jitter {2}  lost {3}' -f $last, $avg, $jitText, $lost), $PlotFont, [System.Drawing.Brushes]::DimGray, (New-Object System.Drawing.RectangleF((F ($lx + 17)), (F ($ly + 15)), (F ([Math]::Max(10, $colW - 19))), (F 16))), $legendFmt)
         }
-        $pen.Dispose(); $brush.Dispose(); $keyBrush.Dispose()
+        } finally { $pen.Dispose(); $brush.Dispose(); $keyBrush.Dispose() }
     }
     $script:LegendHits = $hits
-    $boldFont.Dispose()
     # spikes above a "normal range" scale: a small triangle at the top edge with the real value
     foreach ($c in $clips) {
         $cb = New-Object System.Drawing.SolidBrush($c.C)
@@ -7474,7 +7485,8 @@ function Invoke-DrawPlot($g, [System.Drawing.Size]$Size) {
             (New-Object System.Drawing.PointF((F ($c.X + 4)), (F ($T + 1)))),
             (New-Object System.Drawing.PointF((F $c.X), (F ($T - 6)))))
         $g.FillPolygon($cb, $tri)
-        $rect = New-Object System.Drawing.RectangleF((F ($c.X - 30)), (F ($T + 2)), (F 60), (F 14))
+        $cx = [Math]::Max($L, [Math]::Min(($R - 60), ($c.X - 30)))
+        $rect = New-Object System.Drawing.RectangleF((F $cx), (F ($T + 2)), (F 60), (F 14))
         $g.DrawString(('{0}' -f $c.V), $PlotFont, $cb, $rect, $center)
         $cb.Dispose()
     }
@@ -7495,7 +7507,10 @@ function Invoke-DrawPlot($g, [System.Drawing.Size]$Size) {
         $g.DrawString($noteText, $PlotFontB, [System.Drawing.Brushes]::Black, $rect, $noteFormat)
         $noteBack.Dispose(); $noteKey.Dispose(); $noteFormat.Dispose()
     }
-    $gridPen.Dispose(); $axisPen.Dispose(); $right.Dispose(); $center.Dispose()
+    } finally {
+        if ($boldFont) { $boldFont.Dispose() }
+        $gridPen.Dispose(); $axisPen.Dispose(); $right.Dispose(); $center.Dispose(); $legendFmt.Dispose()
+    }
 }
 
 # legend focus: hover a name to highlight its line, click it to keep it highlighted
@@ -7529,6 +7544,8 @@ $script:PlotSkipClick  = $false
 $script:PlotSkippedBefore = $false
 $form.add_Activated({ $script:ActivatedClock = [System.Diagnostics.Stopwatch]::StartNew() })
 $script:PlotBox.add_MouseDown({
+    param($src, $evt)
+    if ($evt.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
     $script:PlotSkippedBefore = $script:PlotSkipClick
     $script:PlotSkipClick = ($null -ne $script:ActivatedClock -and $script:ActivatedClock.ElapsedMilliseconds -lt $PlotActivateMs)
     $script:ActivatedClock = $null                       # only the first click after activation counts
@@ -7540,12 +7557,13 @@ function Set-PlotPin([int]$X, [int]$Y) {
 }
 $script:PlotBox.add_MouseClick({
     param($src, $evt)
-    if ($script:PlotSkipClick) { return }
+    if ($evt.Button -ne [System.Windows.Forms.MouseButtons]::Left -or $script:PlotSkipClick) { return }
     Set-PlotPin $evt.X $evt.Y
 })
 # a quick second click arrives as a double-click; it counts if the first one was ignored
 $script:PlotBox.add_MouseDoubleClick({
     param($src, $evt)
+    if ($evt.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
     if ($script:PlotSkippedBefore) { Set-PlotPin $evt.X $evt.Y }
 })
 
@@ -8247,6 +8265,8 @@ function Clear-History {
         $r.Loss.Text = ''
         $r.TipLoss = ''
     }
+    $script:PlotPin = -1; $script:PlotHover = -1; $script:LegendHits = @()
+    $script:PlotBox.Cursor = [System.Windows.Forms.Cursors]::Default
     $script:OutPanelKey = ''
     Update-OutagePanel
     Request-PlotRedraw
