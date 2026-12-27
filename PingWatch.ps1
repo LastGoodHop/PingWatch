@@ -6257,6 +6257,7 @@ $ModemAddress = '192.168.100.1'      # the status address most cable modems use
 # they count toward neither LOCAL NETWORK nor INTERNET. (When it isn't, 100.64.x.x is treated as
 # a provider's carrier-grade NAT address, as before.)
 $script:TailscaleUp = $false
+$script:TailnetIps  = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 function Test-TailscaleAdapter {
     try {
         foreach ($ni in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
@@ -6269,9 +6270,14 @@ function Test-TailscaleAdapter {
 
 function Test-TailnetAddress([System.Net.IPAddress]$Ip) {
     if (-not $script:TailscaleUp) { return $false }
+    $txt = $Ip.ToString()
+    if ($txt -eq '100.100.100.100') { return $true }
     $b = $Ip.GetAddressBytes()
     if ($Ip.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
-        return ($b[0] -eq 100 -and $b[1] -ge 64 -and $b[1] -le 127)
+        if (-not ($b[0] -eq 100 -and $b[1] -ge 64 -and $b[1] -le 127)) { return $false }
+        # when we know the actual tailnet IPs, match them exactly so ISP CGNAT (100.64.0.0/10) isn't misclassified
+        if ($script:TailnetIps.Count -gt 0) { return $script:TailnetIps.Contains($txt) }
+        return $true
     }
     return ($b.Length -eq 16 -and $b[0] -eq 0xFD -and $b[1] -eq 0x7A -and $b[2] -eq 0x11 -and $b[3] -eq 0x5C -and $b[4] -eq 0xA1 -and $b[5] -eq 0xE0)
 }
@@ -6317,15 +6323,25 @@ function Get-TailscaleStatus {
         $psi.RedirectStandardError = $true
         $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
         $proc = [System.Diagnostics.Process]::Start($psi)
-        $outTask = $proc.StandardOutput.ReadToEndAsync()
-        [void]$proc.StandardError.ReadToEndAsync()
-        if (-not $proc.WaitForExit(5000)) {
-            try { $proc.Kill() } catch { }
-            $proc.Dispose()
-            return @{ Ok = $false; Why = "Tailscale didn't answer within 5 seconds. Check that the Tailscale app is running, then try again." }
-        }
-        $raw = $outTask.Result
-        $proc.Dispose()
+        try {
+            $outTask = $proc.StandardOutput.ReadToEndAsync()
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            if (-not $proc.WaitForExit(5000)) {
+                try { $proc.Kill() } catch { }
+                return @{ Ok = $false; Why = "Tailscale didn't answer within 5 seconds. Check that the Tailscale app is running, then try again." }
+            }
+            if (-not $outTask.Wait(2000)) {
+                return @{ Ok = $false; Why = "Tailscale closed slowly while reporting status. Try again." }
+            }
+            $raw = $outTask.Result
+            $errText = ''
+            if ($errTask.Wait(500)) { $errText = ([string]$errTask.Result).Trim() }
+            if ($proc.ExitCode -ne 0 -and -not $raw.Trim()) {
+                $why = "Tailscale exited with code $($proc.ExitCode)."
+                if ($errText) { $why = "Tailscale reported: $errText" }
+                return @{ Ok = $false; Why = $why }
+            }
+        } finally { $proc.Dispose() }
         $st = $raw | ConvertFrom-Json
     } catch {
         return @{ Ok = $false; Why = "Couldn't read Tailscale's status: $($_.Exception.GetBaseException().Message)" }
@@ -6334,23 +6350,37 @@ function Get-TailscaleStatus {
     if ([string]$st.BackendState -ne 'Running') {
         return @{ Ok = $false; Why = "Tailscale isn't connected on this PC (its state is: $($st.BackendState))." }
     }
+    $knownIps = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    [void]$knownIps.Add('100.100.100.100')
+    if ($st.Self -and $st.Self.TailscaleIPs) {
+        foreach ($a in @($st.Self.TailscaleIPs)) { if ($a) { [void]$knownIps.Add([string]$a) } }
+    }
     $peers = New-Object 'System.Collections.Generic.List[object]'
     $exitName = ''
     if ($st.Peer) {
         foreach ($prop in $st.Peer.PSObject.Properties) {
             $pv = $prop.Value
-            $v4 = ''
-            foreach ($a in @($pv.TailscaleIPs)) { if ([string]$a -match '^\d+\.\d+\.\d+\.\d+$') { $v4 = [string]$a; break } }
-            if (-not $v4) { continue }
+            $v4 = ''; $v6 = ''
+            foreach ($a in @($pv.TailscaleIPs)) {
+                $s = [string]$a
+                if (-not $s) { continue }
+                [void]$knownIps.Add($s)
+                if (-not $v4 -and $s -match '^\d+\.\d+\.\d+\.\d+$') { $v4 = $s }
+                elseif (-not $v6 -and $s -match ':') { $v6 = $s }
+            }
+            $ip = $v4
+            if (-not $ip) { $ip = $v6 }
+            if (-not $ip) { continue }
             $nm = ''
             if ($pv.DNSName) { $nm = ([string]$pv.DNSName).Split('.')[0] }
             if (-not $nm) { $nm = [string]$pv.HostName }
-            if (-not $nm) { $nm = $v4 }
+            if (-not $nm) { $nm = $ip }
             $isExit = [bool]$pv.ExitNode
             if ($isExit) { $exitName = $nm }
-            $peers.Add(@{ Name = $nm; Ip = $v4; Os = [string]$pv.OS; Online = [bool]$pv.Online; IsExitNode = $isExit })
+            $peers.Add(@{ Name = $nm; Ip = $ip; Os = [string]$pv.OS; Online = [bool]$pv.Online; IsExitNode = $isExit })
         }
     }
+    $script:TailnetIps = $knownIps
     $sorted = @($peers | Sort-Object -Property @{ Expression = { -not $_.Online } }, @{ Expression = { $_.Name } })
     return @{ Ok = $true; Why = ''; Peers = $sorted; ExitNode = $exitName }
 }
@@ -6832,8 +6862,13 @@ function Show-TailscaleDialog {
 # -SkipIfIndex: leave out that adapter's routes (the VPN's, so Router is this building's router)
 function Get-DefaultGateway([int]$SkipIfIndex = -1) {
     try {
+        $upIdx = @{}
+        foreach ($ni in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($ni.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
+            try { $upIdx[$ni.GetIPProperties().GetIPv4Properties().Index] = $true } catch { }
+        }
         $route = Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop |
-            Where-Object { $_.NextHop -and $_.NextHop -ne '0.0.0.0' -and $_.InterfaceAlias -notmatch 'Tailscale' -and $_.InterfaceIndex -ne $SkipIfIndex } |
+            Where-Object { $_.NextHop -and $_.NextHop -ne '0.0.0.0' -and $_.InterfaceAlias -notmatch 'Tailscale' -and $_.InterfaceIndex -ne $SkipIfIndex -and ($upIdx.Count -eq 0 -or $upIdx.ContainsKey([int]$_.InterfaceIndex)) } |
             Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric } | Select-Object -First 1
         if ($route) { return [string]$route.NextHop }
     } catch { }
@@ -6859,6 +6894,7 @@ function Get-DefaultGateway([int]$SkipIfIndex = -1) {
 # 'private' (10/8, 172.16/12, 192.168/16), 'cgnat' (100.64/10), 'linklocal' (169.254/16) or 'public'
 function Get-AddressKind([string]$Ip) {
     $b = ([System.Net.IPAddress]::Parse($Ip)).GetAddressBytes()
+    if ($b.Length -ne 4) { return 'public' }
     if ($b[0] -eq 10 -or ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) -or ($b[0] -eq 192 -and $b[1] -eq 168)) { return 'private' }
     if ($b[0] -eq 100 -and $b[1] -ge 64 -and $b[1] -le 127) { return 'cgnat' }
     if ($b[0] -eq 169 -and $b[1] -eq 254) { return 'linklocal' }
@@ -6870,6 +6906,7 @@ function Test-Answers([string]$Ip, [int]$Tries = 2) {
     $pinger = New-Object System.Net.NetworkInformation.Ping
     try {
         for ($i = 0; $i -lt $Tries; $i++) {
+            if ($script:Closing) { return $false }
             try {
                 $reply = $pinger.Send([System.Net.IPAddress]::Parse($Ip), 1000)
                 if ($reply.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) { return $true }
@@ -6886,6 +6923,7 @@ function Get-RouteHops([string]$Toward, [int]$MaxHops = 10) {
     $pinger = New-Object System.Net.NetworkInformation.Ping
     try {
         for ($ttl = 1; $ttl -le $MaxHops; $ttl++) {
+            if ($script:Closing) { break }
             $lblOverall.Text = "Detecting path... tracing hop $ttl"
             [System.Windows.Forms.Application]::DoEvents()
             try {
@@ -6911,8 +6949,10 @@ function Get-ShareHosts {
     } catch { }
     try {
         foreach ($k in @(Get-ChildItem -LiteralPath 'HKCU:\Network' -ErrorAction Stop)) {
-            $rp = [string](Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction Stop).RemotePath
-            if ($rp) { [void]$paths.Add(@{ Local = ($k.PSChildName + ':').ToUpperInvariant(); Remote = $rp }) }
+            try {
+                $rp = [string](Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction Stop).RemotePath
+                if ($rp) { [void]$paths.Add(@{ Local = ($k.PSChildName + ':').ToUpperInvariant(); Remote = $rp }) }
+            } catch { }
         }
     } catch { }
     $byHost = [ordered]@{}
@@ -6931,7 +6971,7 @@ function Get-ShareHosts {
 
 function Invoke-DetectPath {
     if ($script:Running) {
-        [void][System.Windows.Forms.MessageBox]::Show('Press Stop first, then try again.', 'PingWatch')
+        [void][System.Windows.Forms.MessageBox]::Show($form, 'Press Stop first, then try again.', 'PingWatch')
         return
     }
     Set-RedetectHint $false
@@ -6987,14 +7027,14 @@ function Invoke-DetectPath {
     $notes = New-Object 'System.Collections.Generic.List[string]'
     $keepTail = New-Object 'System.Collections.Generic.List[object]'   # Tailscale rows to keep
     try {
-        # Tailscale: its rows are kept, its 100.x hops are skipped, and an exit node is pointed out
+        # Tailscale: read tailnet IPs first so ISP CGNAT (100.64/10) isn't misclassified as Tailscale
         $script:TailscaleUp = Test-TailscaleAdapter
         if ($script:TailscaleUp) {
+            $tsNow = Get-TailscaleStatus
             for ($i = 0; $i -lt [int]$numCount.Value; $i++) {
                 $tx = $Rows[$i].Box.Text.Trim()
                 if (Test-TailnetTarget $tx) { $keepTail.Add(@{ Name = $Rows[$i].NameBox.Text.Trim(); Target = $tx }) }
             }
-            $tsNow = Get-TailscaleStatus
             if ($tsNow.Ok -and $tsNow.ExitNode) {
                 $notes.Add("This PC sends its internet traffic through the Tailscale exit node $($tsNow.ExitNode). The ISP and internet rows then describe that device's connection, not this building's. Turn the exit node off in Tailscale and run Auto-Detect again for this building's path.")
             }
@@ -7018,7 +7058,7 @@ function Invoke-DetectPath {
             $notes.Add("This PC's only router right now is the VPN's ($gateway), so the first row watches that. This building's own router can't be found while the VPN is connected.")
         }
         if (-not $gateway) {
-            [void][System.Windows.Forms.MessageBox]::Show('No default gateway found. Is this PC connected to a network?', 'PingWatch')
+            [void][System.Windows.Forms.MessageBox]::Show($form, 'No default gateway found. Is this PC connected to a network?', 'PingWatch')
             return
         }
         $found.Add(@{ Name = $routerName; Target = $gateway })
@@ -7136,10 +7176,15 @@ function Invoke-DetectPath {
     }
     if ($script:Closing) { return }                  # PingWatch was closed while detecting
     if ($found.Count -eq 0) { return }
-    # Tailscale rows the user already had go back in after the path, as far as there's room
+    # Tailscale rows the user already had go back in after the path, skipping any already added (e.g. a share on a Tailscale host)
+    $haveBeforeTail = @{}
+    foreach ($f in $found) { $haveBeforeTail[([string]$f.Target).ToLowerInvariant()] = $true }
     $keptTail = @()
     foreach ($kt in $keepTail) {
         if ($found.Count -ge $MaxTargets) { break }
+        $tk = ([string]$kt.Target).ToLowerInvariant()
+        if ($haveBeforeTail.ContainsKey($tk)) { continue }
+        $haveBeforeTail[$tk] = $true
         $found.Add(@{ Name = $kt.Name; Target = $kt.Target; Tail = $true })
         $keptTail += $kt.Target
     }
@@ -7184,24 +7229,22 @@ function Invoke-DetectPath {
     }
     if ($notes.Count -gt 0) { $msg += "`r`nNotes:`r`n"; foreach ($n in $notes) { $msg += "  - $n`r`n" } }
     $msg += "`r`nReplace your current targets with this list?"
-    $answer = [System.Windows.Forms.MessageBox]::Show($msg, 'PingWatch - Auto-Detect Path',
+    $answer = [System.Windows.Forms.MessageBox]::Show($form, $msg, 'PingWatch - Auto-Detect Path',
         [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
     if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { return }
 
     for ($i = 0; $i -lt $MaxTargets; $i++) {
         $r = $Rows[$i]
         if ($i -lt $found.Count) {
-            $r.NameBox.Text = $found[$i].Name
-            $r.Box.Text = $found[$i].Target
-            $r.Check.Checked = $true
+            Set-RowText $r $found[$i].Name $found[$i].Target $true
         } else {
-            $r.NameBox.Text = ''
-            $r.Box.Text = ''
+            Set-RowText $r '' '' $r.Check.Checked
         }
     }
     $numCount.Value = [decimal][Math]::Min($found.Count, $MaxTargets)
     $chkPathOrder.Checked = $true
     Save-FormSettings
+    if ($script:ShowPlot) { $script:PlotBox.Refresh() }
     Write-Log ('Auto-detected path: ' + (($found | ForEach-Object { '{0} {1}' -f $_.Name, $_.Target }) -join ' > ')) -ToFile
     if ($found.Count -lt $MaxTargets) { Add-WellKnownTargets -AfterDetect }     # offer to fill the rest
 }
