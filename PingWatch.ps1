@@ -6580,7 +6580,10 @@ function ConvertTo-NetList($Texts) {
     $list = New-Object System.Collections.ArrayList
     foreach ($t in $Texts) {
         if ($t -match '^(\d{1,3}(?:\.\d{1,3}){3})/(\d{1,2})$') {
-            [void]$list.Add(@{ B = ([System.Net.IPAddress]::Parse($Matches[1])).GetAddressBytes(); Bits = [int]$Matches[2] })
+            $ip = $null; $bits = [int]$Matches[2]
+            if ($bits -ge 1 -and $bits -le 32 -and [System.Net.IPAddress]::TryParse($Matches[1], [ref]$ip) -and $ip.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+                [void]$list.Add(@{ B = $ip.GetAddressBytes(); Bits = $bits })
+            }
         }
     }
     return ,$list
@@ -6606,21 +6609,24 @@ function Test-InNets([string]$Ip, $Nets) {
 
 function Get-GoogleDnsNets {
     if ($null -ne $script:GoogleDnsNets) { return ,$script:GoogleDnsNets }
-    $found = @()
+    $nets = New-Object System.Collections.ArrayList
     try {
-        [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+        if ([int][System.Net.ServicePointManager]::SecurityProtocol -ne 0) {
+            [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+        }
         $req = [System.Net.HttpWebRequest]::Create($GoogleDnsListUrl)
         $req.Timeout = 5000; $req.ReadWriteTimeout = 5000
         $resp = $req.GetResponse()
         try {
             $sr = New-Object System.IO.StreamReader($resp.GetResponseStream())
-            $text = $sr.ReadToEnd()
-            $sr.Close()
+            try { $text = $sr.ReadToEnd() } finally { $sr.Dispose() }
         } finally { $resp.Close() }
-        $found = @([regex]::Matches($text, '\d{1,3}(?:\.\d{1,3}){3}/\d{1,2}') | ForEach-Object { $_.Value })
+        $json = $text | ConvertFrom-Json -ErrorAction Stop
+        $found = @($json.prefixes | Where-Object { $_.ipv4Prefix } | ForEach-Object { [string]$_.ipv4Prefix })
+        $nets = ConvertTo-NetList $found
     } catch { }
-    $script:GoogleDnsNets = ConvertTo-NetList $found
-    return ,$script:GoogleDnsNets
+    if ($nets.Count -gt 0) { $script:GoogleDnsNets = $nets }
+    return ,$nets
 }
 
 function Test-DnsRedirect {
@@ -6633,7 +6639,7 @@ function Test-DnsRedirect {
         for ($i = 0; $i -lt 3; $i++) {
             try {
                 $task = $script:DnsType::Query($google, $DnsTestName, 2000)
-                while (-not $task.IsCompleted) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 10 }
+                while (-not $task.IsCompleted) { if ($script:Closing) { return $res }; [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 10 }
                 if (-not $task.IsFaulted -and $task.Result.RCode -eq 0) {
                     $ms = [int]$task.Result.Ms
                     if ($dnsBest -lt 0 -or $ms -lt $dnsBest) { $dnsBest = $ms }
@@ -6651,6 +6657,7 @@ function Test-DnsRedirect {
                     if ($pingBest -lt 0 -or $ms -lt $pingBest) { $pingBest = $ms }
                 }
             } catch { }
+            if ($script:Closing) { return $res }
             [System.Windows.Forms.Application]::DoEvents()
         }
     } finally { $pinger.Dispose() }
@@ -6685,7 +6692,7 @@ function Get-DnsRedirect {
     if ($script:DnsRedirect -and ([DateTime]::Now - $script:DnsRedirect.At).TotalMinutes -lt 10) { return $script:DnsRedirect }
     $old = $form.Cursor
     $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-    try { $script:DnsRedirect = Test-DnsRedirect } finally { $form.Cursor = $old }
+    try { $script:DnsRedirect = Test-DnsRedirect } finally { if (-not $form.IsDisposed) { $form.Cursor = $old } }
     if ($script:DnsRedirect.Redirected) { Write-Log $script:DnsRedirect.Note -ToFile }
     return $script:DnsRedirect
 }
