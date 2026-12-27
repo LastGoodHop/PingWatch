@@ -246,7 +246,7 @@ function Read-JsonSafely([string]$Path) {
     foreach ($candidate in @($Path, "$Path.bak")) {
         if (-not (Test-Path -LiteralPath $candidate)) { continue }
         try {
-            $raw = Get-Content -LiteralPath $candidate -Raw -ErrorAction Stop
+            $raw = Get-Content -LiteralPath $candidate -Raw -Encoding UTF8 -ErrorAction Stop
             $data = $null
             if ($raw -and $raw.Trim()) { $data = $raw | ConvertFrom-Json -ErrorAction Stop }
             if ($null -ne $data) {
@@ -2106,7 +2106,7 @@ function Write-Log([string]$Message, [switch]$ToFile) {
             # roll over to PingWatch.old.log (replacing it) once the log passes 1 MB
             $fi = New-Object System.IO.FileInfo $LogPath
             if ($fi.Exists -and $fi.Length -gt $LogMaxBytes) { Move-Item -LiteralPath $LogPath -Destination $LogOldPath -Force }
-            Add-Content -LiteralPath $LogPath -Value $line
+            [System.IO.File]::AppendAllText($LogPath, ($line + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
         } catch { }
     }
 }
@@ -2511,7 +2511,7 @@ function Import-NetOutages {
     if (-not (Test-Path -LiteralPath $EventsPath)) { return }
     $cutoff = [DateTime]::Now.AddDays(-400)
     try {
-        foreach ($e in (Import-Csv -LiteralPath $EventsPath)) {
+        foreach ($e in (Import-Csv -LiteralPath $EventsPath -Encoding UTF8)) {
             if ($e.Type -ne 'NETOUT') { continue }
             try {
                 $t = [DateTime]::ParseExact($e.Time, 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
@@ -5149,7 +5149,7 @@ function Import-SettingsFile {
     $ofd.InitialDirectory = $AppDir
     if ($ofd.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
     $data = $null
-    try { $data = Get-Content -LiteralPath $ofd.FileName -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { }
+    try { $data = Get-Content -LiteralPath $ofd.FileName -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { }
     $names = @()
     if ($data) { $names = @($data.PSObject.Properties.Name) }
     if ($names -notcontains 'Targets') {
@@ -6054,7 +6054,7 @@ function New-IspReport([int]$Days, [DateTime]$PeriodFrom = [DateTime]::MinValue,
     $events = @()
     if (Test-Path -LiteralPath $EventsPath) {
         try {
-            $events = @(Import-Csv -LiteralPath $EventsPath | ForEach-Object {
+            $events = @(Import-Csv -LiteralPath $EventsPath -Encoding UTF8 | ForEach-Object {
                 try {
                     [pscustomobject]@{
                         Time   = [DateTime]::ParseExact($_.Time, 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
