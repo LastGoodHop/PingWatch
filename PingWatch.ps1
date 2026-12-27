@@ -7858,7 +7858,7 @@ router, your provider, or a public service such as Quad9 (9.9.9.9) or Cloudflare
 (1.1.1.1). Windows shows which one this PC uses; PingWatch finds it automatically: the
 DNS server of the connection Windows sends internet traffic through. With a VPN
 connected, that's the VPN's DNS server, and a plain "dns" row follows the VPN
-connecting and disconnecting (within a minute).
+connecting and disconnecting straight away.
 
 What the test does:  on every check, PingWatch sends one question - "what is the
 address of www.google.com?" - straight to that DNS server and times the answer.
@@ -7923,23 +7923,30 @@ Start with Windows (in tray)    adds a shortcut to your Startup folder; PingWatc
                                 starts hidden in the tray and begins watching.
 Chime When a Target Comes Back  rising chime when a down target answers again.
 Chime When a Target Is Slow     soft chime when a row turns SLOW.
+Quiet Hours                     no chimes during the hours set in More Settings.
 Windows Notifications           a Windows notification each time a target goes down,
-                                comes back or turns slow, and for DNS hijacking.
+                                comes back or turns slow, and for DNS hijacking,
+                                VPN/network changes, or disabled adapters.
                                 Off by default; everything is in Events and the log
                                 either way. The one-time "still running in the tray"
                                 reminder always shows.
-Quiet Hours                     no chimes during the hours set in More Settings.
 Trace Route When a Target Goes Down
                                 once per outage, traces the route to that target and
                                 logs where the replies stop.
 Rows Are in Path Order          turn on if row 1 is nearest this PC (router, modem, ISP,
                                 internet). PingWatch then works out where along the
                                 path a failure or delay starts (see INCIDENTS).
+Add Tailscale Devices...        pick devices from your tailnet to watch.
+Add Well-Known Internet Checks...  fill remaining rows with major DNS/web checks.
+Clear All Targets...            empty every Name and Target box (asks first).
 X Button Hides PingWatch in the Notification Area
                                 off (normal): the X button closes PingWatch. On: X
                                 hides it in the notification area and it keeps
                                 watching; Exit (tray menu or Settings) closes it.
 More Settings...                the numbers below.
+Export Settings...              save targets and settings to a JSON file.
+Import Settings...              load targets and settings from an exported file.
+Monthly Reports Folder          open the folder of saved monthly connection reports.
 Exit PingWatch                  stops watching and closes PingWatch completely.
 
 MORE SETTINGS
@@ -8058,8 +8065,8 @@ Files, all kept in the same folder as PingWatch.ps1:
   history\                  one CSV of every check per day, daily totals, and an
                             events file of outages and spikes
 If that folder can't be written to, they go to %LOCALAPPDATA%\PingWatch instead.
-To share PingWatch without your own targets, send only PingWatch.ps1 and
-PingWatch.cmd.
+To share PingWatch without your own targets, send only PingWatch.ps1,
+PingWatch.cmd, PingWatch.ico, ReadMe.txt and LICENSE (or the release zip).
 
 
 KEEPING ITS RECORDS RIGHT
@@ -8086,7 +8093,7 @@ KEEPING ITS RECORDS RIGHT
   keeping the previous copy as .bak; a damaged file is replaced by its .bak at the next
   start. A history or events line cut short is skipped.
 - Errors: if something unexpected goes wrong, PingWatch notes it in Events, saves the
-  details in PingWatch-crash.log beside PingWatch.ps1, and keeps running.
+  details in PingWatch-crash.log (in its storage folder), and keeps running.
 - Health check: 10 minutes after opening, then once a day, Events and the log show how
   much memory and how many Windows handles PingWatch is using, and how much that has
   changed. Numbers that keep climbing day after day point to a leak.
@@ -8215,6 +8222,7 @@ function Clear-History {
     $msg = "Delete all saved history?`r`n`r`n" +
         "This permanently deletes:`r`n" +
         "  - every saved check (the history folder, one file per day)`r`n" +
+        "  - every daily Wi-Fi signal log (history\PingWatch-wifi-yyyy-MM-dd.csv)`r`n" +
         "  - the daily totals that Summary uses`r`n" +
         "  - the outage and spike record used by the ISP report and the outage box`r`n" +
         "  - the daily totals of data used`r`n" +
