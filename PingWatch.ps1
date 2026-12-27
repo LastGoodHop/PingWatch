@@ -5478,7 +5478,7 @@ function Add-HistBucket($Day, [int]$Ms) {
 }
 
 # estimate a percentile (0..1) from bucket counts, interpolating inside the bucket
-function Get-HistPercentile($Hist, [double]$P) {
+function Get-HistPercentile($Hist, [double]$P, $MinMs = $null, $MaxMs = $null) {
     $total = 0
     foreach ($c in $Hist) { $total += [int]$c }
     if ($total -eq 0) { return $null }
@@ -5489,11 +5489,17 @@ function Get-HistPercentile($Hist, [double]$P) {
         if ($c -gt 0 -and ($cum + $c) -ge $want) {
             $lo = 0
             if ($i -gt 0) { $lo = $HistBounds[$i - 1] }
-            if ($i -lt $HistBounds.Count) { $hi = $HistBounds[$i] } else { $hi = $lo * 2 }
-            return $lo + ($want - $cum) / $c * ($hi - $lo)
+            if ($i -lt $HistBounds.Count) { $hi = $HistBounds[$i] - 1 }
+            elseif ($null -ne $MaxMs -and [double]$MaxMs -ge $lo) { $hi = [double]$MaxMs }
+            else { $hi = $lo * 2 }
+            $est = $lo + ($want - $cum) / $c * [Math]::Max(0.0, $hi - $lo)
+            if ($null -ne $MinMs -and $est -lt [double]$MinMs) { $est = [double]$MinMs }
+            if ($null -ne $MaxMs -and $est -gt [double]$MaxMs) { $est = [double]$MaxMs }
+            return $est
         }
         $cum += $c
     }
+    if ($null -ne $MaxMs) { return [double]$MaxMs }
     return $HistBounds[$HistBounds.Count - 1]
 }
 
@@ -5943,7 +5949,9 @@ function Get-SummaryText([int]$Days = 0, [string]$FromKey = '', [string]$ToKey =
             $anyRow = $true
             $nm = $tk
             if ($a.Name) { $nm = '{0} ({1})' -f $a.Name, $tk }
-            $lines.Add((Format-SummaryRow $nm $a.Checks $a.RttCount $a.Lost $a.ActiveSec $a.DownSec $a.Outages $a.LongestDown $a.RttMin $a.RttSum $a.RttMax $a.JitSum $a.JitCount (Get-HistPercentile $a.Hist 0.5) (Get-HistPercentile $a.Hist 0.95) $a.Spikes $a.ChecksLoad $a.LostLoad))
+            $minBound = $null; $maxBound = $null
+            if ($a.RttCount -gt 0) { $minBound = $a.RttMin; $maxBound = $a.RttMax }
+            $lines.Add((Format-SummaryRow $nm $a.Checks $a.RttCount $a.Lost $a.ActiveSec $a.DownSec $a.Outages $a.LongestDown $a.RttMin $a.RttSum $a.RttMax $a.JitSum $a.JitCount (Get-HistPercentile $a.Hist 0.5 $minBound $maxBound) (Get-HistPercentile $a.Hist 0.95 $minBound $maxBound) $a.Spikes $a.ChecksLoad $a.LostLoad))
         }
     }
     if (-not $anyRow) { $lines.Add('No checks in this period yet.') }
