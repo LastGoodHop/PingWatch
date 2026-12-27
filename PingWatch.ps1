@@ -5283,11 +5283,12 @@ function Open-HistoryWriter([string]$Day) {
     if ($script:HistWriter) { try { $script:HistWriter.Dispose() } catch { } ; $script:HistWriter = $null }
     if (-not (Test-Path -LiteralPath $HistoryDir)) { New-Item -ItemType Directory -Path $HistoryDir | Out-Null }
     $path = Join-Path $HistoryDir ("PingWatch-$Day.csv")
-    $isNew = -not (Test-Path -LiteralPath $path)
+    $fi = New-Object System.IO.FileInfo $path
+    $isNew = (-not $fi.Exists) -or ($fi.Length -eq 0)
     $cutShort = (-not $isNew) -and -not (Test-EndsWithNewline $path)
     $script:HistWriter = New-Object System.IO.StreamWriter($path, $true, (New-Object System.Text.UTF8Encoding($false)))
     $script:HistWriter.AutoFlush = $false      # flushed every 10 s by Invoke-HistoryFlush, not after every line
-    if ($isNew) { $script:HistWriter.WriteLine('Time,Name,Target,Check,Result,LatencyMs,Load') }
+    if ($isNew) { $script:HistWriter.WriteLine('Time,Name,Target,Check,Result,LatencyMs,Load'); $script:HistWriter.Flush() }
     elseif ($cutShort) { $script:HistWriter.WriteLine() }      # last line was cut short (power outage): start a fresh one
     $script:HistDay = $Day
     Remove-OldHistory
@@ -5343,7 +5344,7 @@ function Read-FileTail([string]$Path, [int]$Bytes) {
         $start = [Math]::Max([long]0, $fs.Length - $Bytes)
         [void]$fs.Seek($start, [System.IO.SeekOrigin]::Begin)
         $sr = New-Object System.IO.StreamReader($fs)
-        $text = $sr.ReadToEnd()
+        try { $text = $sr.ReadToEnd() } finally { $sr.Dispose() }
     } finally { $fs.Dispose() }
     $lines = @($text -split "`r?`n")
     if ($start -gt 0 -and $lines.Count -gt 0) { $lines = @($lines | Select-Object -Skip 1) }
@@ -5388,7 +5389,7 @@ function Restore-RecentHistory($Row) {
             $rec = $found[$j]
             try {
                 $when = [DateTime]::ParseExact($rec.Time, 'yyyy-MM-dd HH:mm:ss.fff', [Globalization.CultureInfo]::InvariantCulture)
-                if ($rec.Result -eq 'ok') { $val = [int]$rec.LatencyMs }
+                if ($rec.Result -eq 'ok') { $val = [int]::Parse([string]$rec.LatencyMs, [Globalization.CultureInfo]::InvariantCulture) }
                 elseif ($gaps.ContainsKey($rec.Time)) { $val = [double]::NaN }
                 else { $val = $null }
             } catch { continue }      # a damaged line: skip it
@@ -5535,7 +5536,8 @@ function Write-EventRecord([DateTime]$When, [string]$Type, [double]$Value, [stri
     try {
         if (-not (Test-Path -LiteralPath $HistoryDir)) { New-Item -ItemType Directory -Path $HistoryDir | Out-Null }
         $text = ''
-        if (-not (Test-Path -LiteralPath $EventsPath)) { $text = "Time,Type,Value,Detail`r`n" }
+        $efi = New-Object System.IO.FileInfo $EventsPath
+        if ((-not $efi.Exists) -or ($efi.Length -eq 0)) { $text = "Time,Type,Value,Detail`r`n" }
         elseif (-not (Test-EndsWithNewline $EventsPath)) { $text = "`r`n" }     # last line was cut short
         $text += ('{0},{1},{2},{3}' -f $When.ToString('yyyy-MM-dd HH:mm:ss'), $Type,
             ([Math]::Round($Value, 1)).ToString([Globalization.CultureInfo]::InvariantCulture),
