@@ -5761,7 +5761,13 @@ function Start-Trace($Row) {
 }
 
 function Stop-Trace($Row) {
-    if ($Row.Trace) { try { $Row.Trace.Pinger.Dispose() } catch { } }
+    if ($Row.Trace) {
+        if ($Row.Trace.Task) {
+            try { [void]$Row.Trace.Task.ContinueWith([Action[System.Threading.Tasks.Task]]{ param($t) if ($t.Exception) { [void]$t.Exception.Flatten() } }, [System.Threading.Tasks.TaskContinuationOptions]::OnlyOnFaulted) } catch { }
+        }
+        try { $Row.Trace.Pinger.SendAsyncCancel() } catch { }
+        try { $Row.Trace.Pinger.Dispose() } catch { }
+    }
     $Row.Trace = $null
 }
 
@@ -5771,7 +5777,7 @@ function Complete-Trace($Row, [string]$Outcome) {
     $hops = @($t.Hops)
     $lastIdx = -1
     for ($j = 0; $j -lt $hops.Count; $j++) { if ($hops[$j] -notmatch ': \*$') { $lastIdx = $j } }
-    if ($lastIdx -ge 0) { $hops = @($hops[0..$lastIdx]) }
+    if ($lastIdx -ge 0) { $hops = @($hops[0..$lastIdx]) } else { $hops = @() }
     $hopText = '(none)'
     if ($hops.Count -gt 0) { $hopText = $hops -join ', ' }
     Write-Log ("[{0}] route: {1} | hops: {2}" -f $Row.Display, $Outcome, $hopText) -ToFile
@@ -5788,8 +5794,9 @@ function Step-Trace($Row) {
         if (-not ($task.IsFaulted -or $task.IsCanceled)) {
             $reply = $task.Result
             $code = [int]$reply.Status
-            # 0 = reply from the target, 11013 TtlExpired / 11041 TimeExceeded = a router on the way
-            if ($code -eq 0 -or $code -eq 11013 -or $code -eq 11041) {
+            # 0 = reply from target, 11013/11041 = router hop, 11002-11005/11045 = router reported unreachable
+            $isUnreach = ($code -eq 11002 -or $code -eq 11003 -or $code -eq 11004 -or $code -eq 11005 -or $code -eq 11045)
+            if ($code -eq 0 -or $code -eq 11013 -or $code -eq 11041 -or ($isUnreach -and $reply.Address)) {
                 $answered = $true
                 $msText = ''
                 if ($reply.RoundtripTime -gt 0) { $msText = " $($reply.RoundtripTime) ms" }
@@ -5803,6 +5810,10 @@ function Step-Trace($Row) {
                     } else {
                         Complete-Trace $Row ("the target answered the trace at hop {0}, so the path works now (it may be dropping some pings, or just came back)" -f $t.Ttl)
                     }
+                    return
+                }
+                if ($isUnreach) {
+                    Complete-Trace $Row ("hop {0} ({1}) reported {2}" -f $t.Ttl, $reply.Address, (Get-StatusText $reply.Status))
                     return
                 }
             }
